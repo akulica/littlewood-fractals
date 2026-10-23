@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { frameTime, interpolateCamera, interpolateSurface, stateAt, statesFor, type Keyframe, type PathFallback, type PathOptions } from '../src/core/animation';
+import { frameTime, interpolateCamera, interpolateSurface, stateAt, statesFor, turntableKeys, type Keyframe, type PathFallback, type PathOptions } from '../src/core/animation';
 import { defaultCamera, type Camera } from '../src/core/surface';
 
 const c = (re: number, im = 0) => ({ re, im });
@@ -180,6 +180,36 @@ describe('turntable', () => {
     const plain = stateAt(keys, 0.4, linear, fb);
     const turn = stateAt(keys, 0.4, { ...linear, turntable: { turns: 1 } }, fb);
     expect({ ...turn, camera: undefined }).toEqual({ ...plain, camera: undefined });
+  });
+
+  describe('turntableKeys (no keyframes needed)', () => {
+    const live = key(5);
+    it('keeps two or more keyframes as they are', () => {
+      const keys = [key(0), key(1)];
+      expect(turntableKeys(keys, live)).toBe(keys);
+    });
+    it('0 keyframes: the live one twice, as copies; frame 0 is the live camera, t = 1 a whole turn on, coefficients constant', () => {
+      const ks = turntableKeys([], live);
+      expect(ks).toHaveLength(2);
+      expect(ks[0]).toEqual(live);
+      expect(ks[0]).not.toBe(live);
+      expect(ks[0].coeffs).not.toBe(live.coeffs);
+      expect(ks[1]).not.toBe(ks[0]);
+      for (const loop of [false, true]) for (const easing of ['linear', 'smooth'] as const) {
+        const opts: PathOptions = { easing, loop, turntable: { turns: 2 } };
+        expect(stateAt(ks, 0, opts, fb).camera).toEqual(base);
+        expect(stateAt(ks, 1, opts, fb).camera!.yaw).toBeCloseTo(base.yaw + 4 * Math.PI, 12);
+        for (const t of [0, 0.3, 1]) expect(stateAt(ks, t, opts, fb).coeffs).toEqual(live.coeffs);
+      }
+    });
+    it('1 keyframe: that keyframe\'s coefficients and camera, not the live ones', () => {
+      const one = key(2, { camera: cam({ yaw: 1, distance: 3 }) });
+      const ks = turntableKeys([one], live);
+      const opts: PathOptions = { ...linear, turntable: { turns: 1 } };
+      expect(stateAt(ks, 0.5, opts, fb).coeffs).toEqual([c(2)]);
+      expect(stateAt(ks, 0, opts, fb).camera).toEqual(one.camera);
+      expect(stateAt(ks, 1, opts, fb).camera!.yaw).toBeCloseTo(1 + 2 * Math.PI, 12);
+    });
   });
 });
 

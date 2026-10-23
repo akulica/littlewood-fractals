@@ -10,6 +10,7 @@ import {
   stateAt,
   statesFor,
   surfaceFramesFor,
+  turntableKeys,
   uncoveredKeyframes,
   type Brightness,
   type Easing,
@@ -626,6 +627,22 @@ async function start(): Promise<void> {
     gamma: Number(gammaInput.value),
     camera: { ...(baseCamera ?? camera) },
   });
+  // What Add keyframe would store now, with no channels attached: the single (constant) key of a turntable without keyframes.
+  const liveKeyframe = (): Keyframe =>
+    buildKeyframe(
+      {
+        coeffs,
+        view: screenRect(),
+        exposure: Number(exposureInput.value),
+        gamma: Number(gammaInput.value),
+        camera: baseCamera ?? camera,
+        heightScale: Number(heightInput.value),
+        shading: Number(shadingInput.value),
+      },
+      { view: false, display: false, camera: false, surface: false },
+    );
+  // The keyframes the path runs on: with the turntable on, fewer than two keyframes are enough (it orbits the picture).
+  const effectiveKeys = (): Keyframe[] => (turntableOn() ? turntableKeys(keys, liveKeyframe()) : keys);
   const hasViewKeys = () => keys.some((k) => k.view);
   const hasCameraKeys = () => keys.some((k) => k.camera);
   const hasDisplayKeys = () => keys.some((k) => k.exposure !== undefined && k.gamma !== undefined);
@@ -691,7 +708,7 @@ async function start(): Promise<void> {
         remove.addEventListener('click', (e) => {
           e.stopPropagation();
           keys.splice(i, 1);
-          if (keys.length < 2) stopPlay();
+          if (keys.length < 2 && !turntableOn()) stopPlay();
           updateKeys();
         });
         li.addEventListener('click', () => {
@@ -711,11 +728,18 @@ async function start(): Promise<void> {
         return li;
       }),
     );
-    const usable = keys.length >= 2 && !exporting;
+    const usable = (keys.length >= 2 || turntableOn()) && !exporting;
     timeline.disabled = !usable;
     playButton.disabled = !usable;
     drawKeyPaths();
     updateFramesHint();
+  }
+
+  /** The hint below the keyframe list: what is still missing for a Preview / Render. */
+  function updateAnimHint(): void {
+    if (keys.length >= 2) return setAnimStatus('');
+    if (turntableOn()) return setAnimStatus('turntable: orbits the current picture');
+    setAnimStatus(keys.length === 1 ? 'move the coefficients (or the view), then add the next keyframe' : '');
   }
 
   addKeyButton.addEventListener('click', () => {
@@ -735,12 +759,13 @@ async function start(): Promise<void> {
       ),
     );
     updateKeys();
-    setAnimStatus(keys.length < 2 ? 'move the coefficients (or the view), then add the next keyframe' : '');
+    updateAnimHint();
   });
   clearKeysButton.addEventListener('click', () => {
     keys = [];
     stopPlay();
     updateKeys();
+    updateAnimHint();
   });
   loopInput.addEventListener('change', () => {
     drawKeyPaths();
@@ -748,7 +773,12 @@ async function start(): Promise<void> {
   });
   for (const input of [turntableInput, turntableTurnsInput]) {
     input.addEventListener('input', () => {
-      if (!turntableOn()) releaseBaseCamera(); // no turntable (any more): the camera a preview turned goes back
+      if (!turntableOn()) {
+        releaseBaseCamera(); // no turntable (any more): the camera a preview turned goes back
+        if (keys.length < 2) stopPlay();
+      }
+      updateKeys(); // Preview / timeline need two keyframes only without the turntable
+      updateAnimHint();
     });
   }
   framesInput.addEventListener('input', updateFramesHint);
@@ -760,10 +790,10 @@ async function start(): Promise<void> {
 
   // Scrubbing is an interaction: the live view renders the full-degree golden sample of each position.
   timeline.addEventListener('input', () => {
-    if (keys.length < 2 || !view) return;
+    if (timeline.disabled || !view) return;
     stopPlay();
     interacting = true;
-    showState(stateAt(keys, Number(timeline.value), pathOpts(), fallback()));
+    showState(stateAt(effectiveKeys(),Number(timeline.value), pathOpts(), fallback()));
   });
   timeline.addEventListener('change', () => (interacting = false));
 
@@ -778,7 +808,7 @@ async function start(): Promise<void> {
       playFrame = i;
       const t = frameTime(i, n, loopInput.checked);
       timeline.value = String(t);
-      showState(stateAt(keys, t, pathOpts(), fallback()));
+      showState(stateAt(effectiveKeys(), t, pathOpts(), fallback()));
     }
     requestAnimationFrame(playTick);
   }
@@ -789,7 +819,7 @@ async function start(): Promise<void> {
   }
   playButton.addEventListener('click', () => {
     if (playing) return stopPlay();
-    if (keys.length < 2) return;
+    if (keys.length < 2 && !turntableOn()) return;
     playing = true;
     playStart = performance.now();
     playFrame = -1;
@@ -811,7 +841,7 @@ async function start(): Promise<void> {
     const forced = batchRequest();
     const auto = forced === 'auto' && new BatchPlanner(cap, frameCount(), 'auto').auto;
     return {
-      keyframes: keys,
+      keyframes: effectiveKeys(), // a turntable without keyframes is stored as the two equal keys it runs on
       frames: frameCount(),
       fps: fps(),
       loop: loopInput.checked,
@@ -829,7 +859,7 @@ async function start(): Promise<void> {
 
   renderAnimButton.addEventListener('click', async () => {
     if (!view || exporting) return;
-    if (keys.length < 2) return setAnimStatus('add at least two keyframes first', true);
+    if (keys.length < 2 && !turntableOn()) return setAnimStatus('add at least two keyframes first (or switch the turntable on)', true);
     const width = Number(exportWInput.value);
     const height = Number(exportHInput.value);
     const problem = exportSizeError(width, height, device.limits);
@@ -843,7 +873,7 @@ async function start(): Promise<void> {
       if (mp4Problem) return setAnimStatus(mp4Problem, true);
     }
     // Everything the render needs is fixed now (synchronously, so the picker below keeps this click's activation).
-    const states = statesFor(keys, n, pathOpts(), fallback());
+    const states = statesFor(effectiveKeys(), n, pathOpts(), fallback());
     const coeffFrames = states.map((s) => s.coeffs);
     const outView = exportView(view, canvas.width, canvas.height, width, height);
     const density = outView.pxPerUnit / view.pxPerUnit; // export pixels per screen pixel, per axis
@@ -989,7 +1019,7 @@ async function start(): Promise<void> {
         display: display(),
         surface: is3d() ? baseSurfaceParams() : undefined,
         output: sizeOk ? { ...exportView(view, canvas.width, canvas.height, width, height), width, height } : undefined,
-        animation: keys.length > 0 ? animationRecord(width, height, mp4Bitrate(width, height, fps())) : undefined,
+        animation: keys.length > 0 || turntableOn() ? animationRecord(width, height, mp4Bitrate(width, height, fps())) : undefined,
       }),
     );
     const name = `littlewood-d${degree}-k${coeffs.length}-settings.json`;

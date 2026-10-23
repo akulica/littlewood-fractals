@@ -84,6 +84,24 @@ function checkKeys(keys: CoeffSet[]): void {
   }
 }
 
+/**
+ * The keyframes a turntable animation runs on: `keys` when there are two or more, else the single keyframe (or `live`
+ * when there is none) twice. Standing still between two equal keys, the turntable alone moves: yaw = base + 2π · turns
+ * · (eased t), with or without loop (stateAt divides by the span).
+ */
+export function turntableKeys(keys: Keyframe[], live: Keyframe): Keyframe[] {
+  if (keys.length >= 2) return keys;
+  const k = keys[0] ?? live;
+  const copy = (): Keyframe => ({
+    ...k,
+    coeffs: k.coeffs.map((c) => ({ ...c })),
+    ...(k.view && { view: { ...k.view } }),
+    ...(k.camera && { camera: { ...k.camera } }),
+    ...(k.surface && { surface: { ...k.surface } }),
+  });
+  return [copy(), copy()];
+}
+
 /** Eased position along the path in keyframe units: keyframe i sits at i, the loop's return to keys[0] at keyCount. */
 function pathPosition(t: number, keyCount: number, opts: PathOptions): number {
   const u = Math.min(1, Math.max(0, t));
