@@ -372,3 +372,17 @@ export class BatchPlanner {
 export function videoSizeError(width: number, height: number): string | null {
   return width % 2 === 0 && height % 2 === 0 ? null : 'MP4 (H.264) needs an even width and height';
 }
+
+/**
+ * 3D: the surface each frame is drawn with — the frame's keyframed (or turntable) camera and height/shading, else the
+ * live/recorded `base` (cellPx is a render setting and always comes from base). Shared by the app and the headless
+ * renderer so both resolve frames the same way.
+ */
+export function surfaceFramesFor(states: PathState[], base: SurfaceParams): SurfaceParams[] {
+  return states.map((s) => ({
+    heightScale: s.surface?.heightScale ?? base.heightScale,
+    shading: s.surface?.shading ?? base.shading,
+    cellPx: base.cellPx,
+    camera: { ...(s.camera ?? base.camera) },
+  }));
+}

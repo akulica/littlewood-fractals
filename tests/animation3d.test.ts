@@ -182,3 +182,21 @@ describe('turntable', () => {
     expect({ ...turn, camera: undefined }).toEqual({ ...plain, camera: undefined });
   });
 });
+
+describe('surfaceFramesFor', () => {
+  it('takes keyframed camera/surface per frame and falls back to base; cellPx always from base', async () => {
+    const { surfaceFramesFor } = await import('../src/core/animation');
+    const base = { heightScale: 0.5, cellPx: 2, shading: 0.7, camera: { yaw: 0, pitch: 0.8, distance: 3, tx: 0, tz: 0 } };
+    const cam = { yaw: 1, pitch: 0.4, distance: 2, tx: 0.1, tz: -0.1 };
+    const out = surfaceFramesFor(
+      [
+        { coeffs: [], view: { cx: 0, cy: 0, halfW: 1, halfH: 1 }, exposure: 1, gamma: 1 } as never,
+        { coeffs: [], view: { cx: 0, cy: 0, halfW: 1, halfH: 1 }, exposure: 1, gamma: 1, camera: cam, surface: { heightScale: 2, shading: 0.1 } } as never,
+      ],
+      base,
+    );
+    expect(out[0]).toEqual(base);
+    expect(out[0].camera).not.toBe(base.camera);
+    expect(out[1]).toEqual({ heightScale: 2, shading: 0.1, cellPx: 2, camera: cam });
+  });
+});
