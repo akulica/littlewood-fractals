@@ -18,6 +18,29 @@
           <option value="0">density (inferno)</option>
         </select>
       </label>
+      <label>View
+        <select id="mode" title="3D: the picture as a height field; each point's height is its 2D colour value (log density after exposure and gamma)">
+          <option value="2d">2D</option>
+          <option value="3d">3D height field</option>
+        </select>
+      </label>
+      <div id="surfaceControls" hidden>
+        <label>Height <input id="heightScale" type="range" min="0" max="2" step="any" value="0.5" /></label>
+        <label>Mesh
+          <select id="cellPx" title="Screen pixels per mesh vertex. 1 px: one vertex per histogram pixel (exactly the 2D values); coarser cells average their pixels">
+            <option value="1">1 px per vertex (full detail)</option>
+            <option value="2" selected>2 px per vertex</option>
+            <option value="4">4 px per vertex</option>
+            <option value="8">8 px per vertex</option>
+          </select>
+        </label>
+        <label>Shading <input id="shading" type="range" min="0" max="1" step="any" value="0.7" /></label>
+        <div class="row">
+          <button id="resetCamera" type="button">Reset camera</button>
+          <button id="topCamera" type="button" title="Look straight down: the 2D framing">Top view</button>
+        </div>
+        <p class="hint">drag: orbit · right/shift-drag: pan · wheel: zoom. Switch to 2D to move around the plane or drag coefficients; animations render the 2D picture.</p>
+      </div>
       <label>Kernel
         <select id="kernel">
           <option value="auto">auto (fastest on this GPU)</option>

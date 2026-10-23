@@ -97,6 +97,32 @@ describe('docs/settings.schema.json agrees with parseMetadata', () => {
     }
   });
 
+  it('display.surface (3D mode): optional, schema-required parts enforced, Load restores it', () => {
+    const surface = { heightScale: 0.5, cellPx: 2, shading: 0.7, camera: { yaw: 0.3, pitch: 0.8, distance: 3, tx: 0.1, tz: -0.2 } };
+    const sch = schema.properties.display.properties.surface;
+    expect(schema.properties.display.required).not.toContain('surface');
+    expect(stateFromMetadata(parse(withValue('display.surface', surface))).surface).toEqual(surface);
+    expect(stateFromMetadata(parse(example())).surface).toBeUndefined();
+    const doc = () => withValue('display.surface', JSON.parse(JSON.stringify(surface))) as any;
+    for (const k of sch.required as string[]) {
+      const d = doc();
+      delete d.display.surface[k];
+      expect(() => parse(d), k).toThrow(MetadataError);
+    }
+    for (const k of sch.properties.camera.required as string[]) {
+      const d = doc();
+      delete d.display.surface.camera[k];
+      expect(() => parse(d), `camera.${k}`).toThrow(MetadataError);
+    }
+    const bad = doc();
+    bad.display.surface.shading = 1.5; // schema maximum 1
+    expect(() => parse(bad)).toThrow(MetadataError);
+    const okOut = doc();
+    okOut.display.surface.outputCellPx = 4.4;
+    expect(() => parse(okOut)).not.toThrow();
+    expect(read('settings-format.md')).toContain('`display.surface`');
+  });
+
   it('animation.batchAuto: documented, boolean, optional', () => {
     expect(schema.properties.animation.properties.batchAuto.type).toBe('boolean');
     expect(schema.properties.animation.required).not.toContain('batchAuto');

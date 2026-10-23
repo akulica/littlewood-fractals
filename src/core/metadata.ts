@@ -6,6 +6,7 @@ import { formatComplex, type Complex } from './complex';
 import { MAX_COEFFS, MAX_DEGREE } from './enumeration';
 import type { PngText } from './png';
 import type { Enumeration } from './reciprocal';
+import type { Camera } from './surface';
 import type { ViewRect } from './view';
 
 export const SCHEMA = 'littlewood-fractals/1';
@@ -89,6 +90,21 @@ export interface DisplayRecord {
   rings: boolean;
   /** > 0: tone-mapped against this count (animation frames with locked brightness). */
   fixedMax?: number;
+  /** 3D mode (core/surface): the picture drawn as a height field. Absent: the flat 2D picture. */
+  surface?: SurfaceRecord;
+}
+
+/** 3D mode settings. Height of a mesh cell = the 2D colour's tone-mapped value of its mean count per pixel. */
+export interface SurfaceRecord {
+  /** World height of the densest cell (the plane is 2 units tall). */
+  heightScale: number;
+  /** Screen pixels per mesh cell. */
+  cellPx: number;
+  /** 0 = unlit 2D colours .. 1 = full lighting. */
+  shading: number;
+  camera: Camera;
+  /** Output pixels per mesh cell actually used (exports: cellPx x export px per screen px). Absent: cellPx. */
+  outputCellPx?: number;
 }
 
 export interface AnimationRecord {
@@ -164,7 +180,7 @@ export function buildMetadata(m: MetadataInput): Metadata {
     ...(unverifiedLabels(m.unverified).length > 0 && { unverified: { ...m.unverified! } }),
     screen: { ...m.screen },
     ...(m.output && { output: { ...m.output } }),
-    display: { ...m.display },
+    display: { ...m.display, ...(m.display.surface && { surface: { ...m.display.surface, camera: { ...m.display.surface.camera } } }) },
     ...(m.animation && { animation: { ...m.animation, keyframes: m.animation.keyframes.map(copyKey) } }),
     ...(m.frame && { frame: { ...m.frame, coeffs: m.frame.coeffs.map((c) => ({ re: c.re, im: c.im })), view: { ...m.frame.view }, ...(m.frame.batch && { batch: { ...m.frame.batch } }) } }),
   };
@@ -314,6 +330,19 @@ export function parseMetadata(json: string): Metadata {
     m.unverified = { skipOverflowGuard: bool(u, 'skipOverflowGuard', 'unverified') };
   }
   if (display.fixedMax !== undefined) m.display.fixedMax = num(display, 'fixedMax', 'display', (v) => v >= 0, 'a number ≥ 0');
+  if (display.surface !== undefined) {
+    const path = 'display.surface';
+    const sf = obj(display.surface, path);
+    const cam = obj(sf.camera, `${path}.camera`);
+    const cp = `${path}.camera`;
+    m.display.surface = {
+      heightScale: num(sf, 'heightScale', path, (v) => v >= 0, 'a number ≥ 0'),
+      cellPx: num(sf, 'cellPx', path, (v) => v >= 1, 'a number ≥ 1'),
+      shading: num(sf, 'shading', path, (v) => v >= 0 && v <= 1, 'a number in 0..1'),
+      camera: { yaw: num(cam, 'yaw', cp), pitch: num(cam, 'pitch', cp), distance: positive(cam, 'distance', cp), tx: num(cam, 'tx', cp), tz: num(cam, 'tz', cp) },
+    };
+    if (sf.outputCellPx !== undefined) m.display.surface.outputCellPx = positive(sf, 'outputCellPx', path);
+  }
   if (raw.output !== undefined) m.output = viewRecord(raw.output, 'output');
   if (raw.animation !== undefined) {
     const a = obj(raw.animation, 'animation');
@@ -372,6 +401,8 @@ export interface LoadedState {
   /** The recorded screen's visible rectangle: fitted to the current canvas, it frames the same region. */
   view: ViewRect;
   display: { colorMode: 0 | 1; exposure: number; gamma: number; rings: boolean };
+  /** 3D mode settings; absent: the file is a 2D picture (Load switches to 2D). */
+  surface?: { heightScale: number; cellPx: number; shading: number; camera: Camera };
   /** Absent in files made before the option existed: the app keeps its current setting. */
   enumeration?: Enumeration;
   /** Always set: a file without the record had every unverified option off. */
@@ -392,6 +423,10 @@ export function stateFromMetadata(m: Metadata): LoadedState {
     unverified: { skipOverflowGuard: m.unverified?.skipOverflowGuard ?? false },
   };
   if (m.fractal.enumeration) state.enumeration = m.fractal.enumeration;
+  if (m.display.surface) {
+    const { heightScale, cellPx, shading, camera } = m.display.surface;
+    state.surface = { heightScale, cellPx, shading, camera: { ...camera } };
+  }
   if (m.output) state.size = { width: m.output.width, height: m.output.height };
   if (m.animation) {
     const { keyframes, frames, fps, loop, easing, brightness, quality, output } = m.animation;

@@ -73,7 +73,29 @@
         "gamma": { "type": "number", "exclusiveMinimum": 0, "description": "The slider clamps to 0.2..1.5 on Load." },
         "countScale": { "type": "number", "exclusiveMinimum": 0, "description": "Ignored by Load. Use 1." },
         "rings": { "type": "boolean", "description": "Draw coefficient rings into exports." },
-        "fixedMax": { "type": "number", "minimum": 0, "description": "Optional, ignored by Load." }
+        "fixedMax": { "type": "number", "minimum": 0, "description": "Optional, ignored by Load." },
+        "surface": {
+          "type": "object",
+          "description": "Optional. 3D mode: the picture as a height field (height of a mesh cell = the 2D colour's tone-mapped value of its mean root count per pixel). Absent: 2D; Load switches the mode accordingly.",
+          "required": ["heightScale", "cellPx", "shading", "camera"],
+          "properties": {
+            "heightScale": { "type": "number", "minimum": 0, "description": "World height of the densest cell; the plane is 2 units tall (x in [-aspect, aspect], z in [-1, 1]). The slider clamps to 0..2 on Load." },
+            "cellPx": { "type": "number", "minimum": 1, "description": "Screen pixels per mesh cell. Load picks the nearest of 1, 2, 4, 8." },
+            "shading": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 = unlit 2D colours, 1 = full directional lighting." },
+            "camera": {
+              "type": "object",
+              "required": ["yaw", "pitch", "distance", "tx", "tz"],
+              "properties": {
+                "yaw": { "type": "number", "description": "Radians around the vertical axis; 0 looks from +z (the picture upright)." },
+                "pitch": { "type": "number", "description": "Elevation in radians; the app clamps to 0.02..PI/2-0.001 (straight down)." },
+                "distance": { "type": "number", "exclusiveMinimum": 0, "description": "From the target, world units; the app clamps to 0.05..20." },
+                "tx": { "type": "number", "description": "Look-at point on the plane (x)." },
+                "tz": { "type": "number", "description": "Look-at point on the plane (z; -1 is the picture's top edge)." }
+              }
+            },
+            "outputCellPx": { "type": "number", "exclusiveMinimum": 0, "description": "Optional, ignored by Load: output pixels per mesh cell actually used by an export." }
+          }
+        }
       }
     },
     "animation": {

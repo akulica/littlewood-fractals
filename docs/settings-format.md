@@ -58,6 +58,19 @@ This is how another program can write a settings file that **Load…** (or drag-
 | `rings` | yes | Boolean: draw coefficient rings into exports. |
 | `countScale` | *ignored* | Number > 0. Suggested: `1`. |
 | `fixedMax` | *ignored* | Optional number ≥ 0. Omit it. |
+| `surface` | yes | Optional. **3D mode** (see below). Absent: the flat 2D picture, and Load switches to 2D. |
+
+#### `display.surface` (3D mode)
+
+The picture as a height field. The visible view rectangle lies on a plane, x in [-aspect, aspect] left to right and z in [-1, 1] with the top edge at z = -1; y is up. Each mesh cell's height is `heightScale × t`, where t is the 2D colour's tone-mapped value (`clamp((log(1 + c) / log(1 + max))^gamma × exposure, 0, 1)`) of the cell's mean root count per pixel c. At `cellPx` = 1 this is exactly the 2D value of each pixel.
+
+| Field | Load uses it | Value |
+|---|---|---|
+| `heightScale` | yes | Number ≥ 0: world height of t = 1 (the plane is 2 units tall). The slider covers **0–2**. |
+| `cellPx` | yes | Number ≥ 1: screen pixels per mesh cell. Load picks the nearest of 1, 2, 4, 8. |
+| `shading` | yes | Number in 0..1: 0 = unlit 2D colours, 1 = full lighting. |
+| `camera` | yes | `{ yaw, pitch, distance, tx, tz }`: orbit camera around (tx, 0, tz). yaw 0 looks from +z (picture upright); pitch is the elevation (clamped to 0.02..π/2−0.001); distance > 0 (clamped to 0.05..20). |
+| `outputCellPx` | *ignored* | Optional: output pixels per cell an export actually used. Omit it. |
 
 ### `animation`
 

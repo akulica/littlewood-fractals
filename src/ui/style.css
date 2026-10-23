@@ -47,3 +47,6 @@ body.dropping #view { outline: 3px dashed #9cf; outline-offset: -6px; }
 #keyPaths { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
 #keyPaths .path { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1; stroke-dasharray: 4 3; }
 #keyPaths .ghost { fill: none; stroke: rgba(255, 255, 255, 0.55); stroke-width: 1.5; }
+#surfaceControls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding-left: 8px; border-left: 2px solid #335; }
+#surfaceControls[hidden] { display: none; }
+#surfaceControls .hint { margin: 0; color: #aaa; font-size: 11px; }

@@ -33,15 +33,18 @@ import {
   type GpuInfo,
   type Metadata,
   type MetadataInput,
+  type SurfaceRecord,
   type UnverifiedOptions,
 } from '../core/metadata';
 import { encodePng, readPngTexts } from '../core/png';
 import { effectiveEnumeration, type Enumeration } from '../core/reciprocal';
 import { nextBudget, type Kernel } from '../core/schedule';
+import { CELL_PX, FOV_Y, MAX_PITCH, defaultCamera, dolly, orbit, pan, type SurfaceParams } from '../core/surface';
 import { fitRect, fitView, panBy, pixelToWorld, viewRect, worldToPixel, zoomAt, type View, type ViewRect } from '../core/view';
 import { renderAnimation, type DraftQuality } from '../gpu/animation';
 import { getDevice } from '../gpu/device';
 import { Engine, MAX_COEFFS, MAX_DEGREE, TOL, framesKernel, renderImage, type Calibration, type DisplayParams } from '../gpu/engine';
+import { Surface } from '../gpu/surface';
 import type { AnimationWriter, OutputKind } from './animationOutput';
 
 const TARGET_MS = 12; // GPU time per frame while interacting; leaves headroom for 60 Hz
@@ -94,6 +97,11 @@ const animStatus = el<HTMLOutputElement>('animStatus');
 const unverifiedSection = el<HTMLDetailsElement>('unverified');
 const skipGuardInput = el<HTMLInputElement>('skipOverflowGuard');
 const skipGuardWarning = el<HTMLOutputElement>('skipGuardWarning');
+const modeSelect = el<HTMLSelectElement>('mode');
+const surfaceControls = el<HTMLDivElement>('surfaceControls');
+const heightInput = el<HTMLInputElement>('heightScale');
+const cellSelect = el<HTMLSelectElement>('cellPx');
+const shadingInput = el<HTMLInputElement>('shading');
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // The MP4 muxer is most of the bundle: a separate chunk, fetched in the background right away so the first
 // picture is not delayed and the module is ready long before anyone clicks Render.
@@ -128,6 +136,7 @@ async function start(): Promise<void> {
   if (!ctx) throw new Error('Could not create a WebGPU canvas context.');
   ctx.configure({ device, format, alphaMode: 'opaque' });
   const engine = new Engine(device, format);
+  const surface = new Surface(device, format); // 3D mode renderer, reads engine.histogram
   // Recorded in every export: f32 rounding differs slightly between GPU families (and kernels).
   const info: GPUAdapterInfo | undefined = device.adapterInfo; // undefined in browsers older than GPUDevice.adapterInfo
   const gpu: GpuInfo = { vendor: info?.vendor ?? '', architecture: info?.architecture ?? '', device: info?.device ?? '', description: info?.description ?? '' };
@@ -150,6 +159,14 @@ async function start(): Promise<void> {
   let playing = false; // ▶ Preview: the timeline drives the coefficients; computes like an interaction meanwhile
   let animAbort: AbortController | null = null;
   let ready = false; // calibration done: Load may restart the engine from now on
+  let camera = defaultCamera(); // 3D mode
+  const is3d = () => modeSelect.value === '3d';
+  const surfaceParams = (): SurfaceParams => ({
+    heightScale: Number(heightInput.value),
+    cellPx: Number(cellSelect.value),
+    shading: Number(shadingInput.value),
+    camera,
+  });
 
   const display = (): DisplayParams => ({
     colorMode: colorSelect.value === '0' ? 0 : 1,
@@ -219,6 +236,9 @@ async function start(): Promise<void> {
   }
 
   function placeHandles(): void {
+    // 3D: the coefficients' plane positions no longer match the screen; 2D mode is where they are dragged.
+    handles.hidden = is3d();
+    keyPaths.style.display = is3d() ? 'none' : '';
     while (handles.children.length < coeffs.length) handles.appendChild(makeHandle(handles.children.length));
     while (handles.children.length > coeffs.length) handles.lastElementChild!.remove();
     if (!view) return;
@@ -261,13 +281,29 @@ async function start(): Promise<void> {
 
   // ---- pan / zoom ----
   let panLast: { x: number; y: number } | null = null;
+  let cameraPan = false; // 3D: this drag pans instead of orbiting
+  canvas.addEventListener('contextmenu', (e) => {
+    if (is3d()) e.preventDefault(); // right-drag pans the camera
+  });
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     panLast = { x: e.clientX, y: e.clientY };
+    if (is3d()) {
+      cameraPan = e.button === 2 || e.shiftKey || e.button === 1;
+      return; // the camera moves, the picture does not: accumulation keeps refining
+    }
     interacting = true;
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!panLast || !view) return;
+    if (is3d()) {
+      const dx = e.clientX - panLast.x;
+      const dy = e.clientY - panLast.y;
+      camera = cameraPan ? pan(camera, dx, dy, canvas.clientHeight) : orbit(camera, dx, dy);
+      panLast = { x: e.clientX, y: e.clientY };
+      displayDirty = true;
+      return;
+    }
     view = panBy(view, (e.clientX - panLast.x) * dpr(), (e.clientY - panLast.y) * dpr());
     panLast = { x: e.clientX, y: e.clientY };
     restart();
@@ -286,6 +322,11 @@ async function start(): Promise<void> {
       if (e.target instanceof Element && e.target.closest('#panel')) return; // let the panel scroll normally
       e.preventDefault();
       if (!view) return;
+      if (is3d()) {
+        camera = dolly(camera, Math.exp(e.deltaY * 0.0015));
+        displayDirty = true;
+        return;
+      }
       const p = eventToPixel(e);
       view = zoomAt(view, canvas.width, canvas.height, p.x, p.y, Math.exp(-e.deltaY * 0.0015));
       interacting = true;
@@ -297,6 +338,11 @@ async function start(): Promise<void> {
   );
   const zoomCentre = (f: number) => {
     if (!view) return;
+    if (is3d()) {
+      camera = dolly(camera, 1 / f);
+      displayDirty = true;
+      return;
+    }
     view = zoomAt(view, canvas.width, canvas.height, canvas.width / 2, canvas.height / 2, f);
     restart();
   };
@@ -305,6 +351,23 @@ async function start(): Promise<void> {
   el('reset').addEventListener('click', () => {
     view = fitView(canvas.width, canvas.height, 2);
     restart();
+  });
+
+  // ---- 3D mode ----
+  function showMode(): void {
+    surfaceControls.hidden = !is3d();
+    displayDirty = true;
+    placeHandles();
+  }
+  modeSelect.addEventListener('change', showMode);
+  for (const input of [heightInput, cellSelect, shadingInput]) input.addEventListener('input', () => (displayDirty = true));
+  el('resetCamera').addEventListener('click', () => {
+    camera = defaultCamera();
+    displayDirty = true;
+  });
+  el('topCamera').addEventListener('click', () => {
+    camera = { yaw: 0, pitch: MAX_PITCH, distance: 1 / Math.tan(FOV_Y / 2), tx: 0, tz: 0 };
+    displayDirty = true;
   });
 
   // ---- controls ----
@@ -409,7 +472,14 @@ async function start(): Promise<void> {
     else if (!pumping && engine.progress.done < engine.progress.total) void pump();
     if (count === 0 && !displayDirty && !histChanged) return; // nothing new to show
     const covered = Number(engine.progress.done - before);
-    engine.encodeDisplay(enc, ctx!.getCurrentTexture().createView(), display());
+    const target = ctx!.getCurrentTexture();
+    if (is3d() && engine.histogram) {
+      surface.encode(enc, {
+        hist: engine.histogram, histW: engine.width, histH: engine.height,
+        target: target.createView(), targetW: target.width, targetH: target.height,
+        display: display(), surface: surfaceParams(),
+      });
+    } else engine.encodeDisplay(enc, target.createView(), display());
     displayDirty = false;
     histChanged = false;
     const deg = engine.degree;
@@ -432,7 +502,7 @@ async function start(): Promise<void> {
   const enumerationOf = (frames: Complex[][], pinned: boolean) => effectiveEnumeration(frames, pinned, engine.enumeration).mode;
   function metaInput(
     kind: MetadataInput['kind'],
-    o: { pinned: boolean; kernel: string; enumeration: Enumeration; display: DisplayParams } & Pick<MetadataInput, 'output' | 'animation' | 'frame'>,
+    o: { pinned: boolean; kernel: string; enumeration: Enumeration; display: DisplayParams; surface?: SurfaceRecord } & Pick<MetadataInput, 'output' | 'animation' | 'frame'>,
   ): MetadataInput {
     return {
       kind,
@@ -449,6 +519,7 @@ async function start(): Promise<void> {
         countScale: o.display.countScale ?? 1,
         rings: ringsInput.checked,
         ...(o.display.fixedMax ? { fixedMax: o.display.fixedMax } : {}),
+        ...(o.surface && { surface: o.surface }),
       },
       animation: o.animation,
       frame: o.frame,
@@ -479,6 +550,10 @@ async function start(): Promise<void> {
         // Ring size in CSS px, like the handles: export px per CSS px = export px per screen px x dpr.
         rings: ringsInput.checked ? { scale: density * dpr(), centres: coeffs.map((c) => worldToPixel(outView, width, height, c.re, c.im)) } : undefined,
       };
+      // 3D: the same mesh as on screen (cells cover the same world area), seen by the same camera.
+      const sp = is3d() ? surfaceParams() : null;
+      const surfaceOut = sp ? { params: { ...sp, camera: { ...sp.camera } }, cellPx: sp.cellPx * density } : undefined;
+      if (surfaceOut) imageDisplay.rings = undefined; // rings mark plane positions in 2D only
       const meta = buildMetadata(
         metaInput('image', {
           pinned: leadingFixable(coeffs),
@@ -486,16 +561,17 @@ async function start(): Promise<void> {
           enumeration: enumerationOf([coeffs], leadingFixable(coeffs)),
           output: { ...outView, width, height },
           display: imageDisplay,
+          surface: surfaceOut && { ...surfaceOut.params, outputCellPx: surfaceOut.cellPx },
         }),
       );
       const rgba = await renderImage(
         device,
-        { kernel: engine.kernel, enumeration: engine.enumeration, skipOverflowGuard: engine.skipOverflowGuard, params: { coeffs, degree, view: outView, maxIter: MAX_ITER }, display: imageDisplay, width, height },
+        { kernel: engine.kernel, enumeration: engine.enumeration, skipOverflowGuard: engine.skipOverflowGuard, params: { coeffs, degree, view: outView, maxIter: MAX_ITER }, display: imageDisplay, width, height, surface: surfaceOut },
         (done, total) => setExportStatus(`exporting ${width}×${height}: ${(Number((done * 1000n) / total) / 10).toFixed(1)} %`),
       );
       setExportStatus(`encoding PNG…`);
       const blob = await encodePng(rgba, width, height, metadataTexts(meta));
-      const name = `littlewood-d${degree}-k${coeffs.length}-${width}x${height}.png`;
+      const name = `littlewood-d${degree}-k${coeffs.length}-${width}x${height}${surfaceOut ? '-3d' : ''}.png`;
       download(blob, name);
       setExportStatus(`saved ${name} (${(blob.size / 2 ** 20).toFixed(1)} MB, ${((performance.now() - t0) / 1000).toFixed(1)} s)`);
     } catch (err) {
@@ -827,6 +903,7 @@ async function start(): Promise<void> {
         kernel: engine.kernel,
         enumeration: enumerationOf([coeffs], leadingFixable(coeffs)),
         display: display(),
+        surface: is3d() ? { ...surfaceParams(), camera: { ...camera } } : undefined,
         output: sizeOk ? { ...exportView(view, canvas.width, canvas.height, width, height), width, height } : undefined,
         animation: keys.length > 0 ? animationRecord(width, height, mp4Bitrate(width, height, fps())) : undefined,
       }),
@@ -871,6 +948,17 @@ async function start(): Promise<void> {
     colorSelect.value = String(st.display.colorMode);
     setExposureGamma(st.display.exposure, st.display.gamma);
     ringsInput.checked = st.display.rings;
+    // 3D settings in the file switch to 3D; a file without them is a 2D picture.
+    modeSelect.value = st.surface ? '3d' : '2d';
+    if (st.surface) {
+      const sf = st.surface;
+      heightInput.value = String(Math.min(2, Math.max(0, sf.heightScale)));
+      shadingInput.value = String(Math.min(1, Math.max(0, sf.shading)));
+      const nearest = CELL_PX.reduce((a, b) => (Math.abs(Math.log(b / sf.cellPx)) < Math.abs(Math.log(a / sf.cellPx)) ? b : a));
+      cellSelect.value = String(nearest);
+      camera = dolly(orbit(sf.camera, 0, 0), 1); // orbit/dolly clamp pitch and distance into the app's ranges
+    }
+    showMode();
     if (st.size) {
       exportWInput.value = String(st.size.width);
       exportHInput.value = String(st.size.height);

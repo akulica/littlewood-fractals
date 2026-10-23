@@ -17,7 +17,9 @@ import {
   type Enumeration,
 } from '../core/reciprocal';
 import { chooseKernel, coopGrid, dispatchGrid, nextBudget, type Kernel } from '../core/schedule';
+import type { SurfaceParams } from '../core/surface';
 import type { View } from '../core/view';
+import { Surface } from './surface';
 
 export { MAX_COEFFS, MAX_DEGREE };
 export type { Enumeration };
@@ -200,6 +202,11 @@ export class Engine {
     this.statsBuf = device.createBuffer({ size: 16, usage: U.STORAGE | U.COPY_SRC | U.COPY_DST });
     this.viewBuf = device.createBuffer({ size: VIEW_BYTES, usage: U.UNIFORM | U.COPY_DST });
     this.maxBuf = device.createBuffer({ size: 16, usage: U.STORAGE | U.COPY_SRC | U.COPY_DST });
+  }
+
+  /** The W x H histogram (4 u32 per pixel: count, r, g, b); null before resize(). 3D mode reads it (gpu/surface). */
+  get histogram(): GPUBuffer | null {
+    return this.hist;
   }
 
   /** Degree currently being accumulated. */
@@ -531,6 +538,8 @@ export interface ImageRequest {
   display: DisplayParams;
   width: number;
   height: number;
+  /** 3D mode: draw the height field (gpu/surface) instead of the flat picture. cellPx is in output pixels. */
+  surface?: { params: SurfaceParams; cellPx: number };
 }
 
 const EXPORT_TARGET_MS = 100; // per chunk while exporting: big chunks, still far below the ~2 s Windows TDR
@@ -548,6 +557,7 @@ export async function renderImage(
   const { width, height } = req;
   const engine = new Engine(device, 'rgba8unorm');
   const out = new RgbaReadback(device, width, height);
+  let surface: Surface | null = null;
   try {
     engine.kernel = req.kernel;
     engine.enumeration = req.enumeration ?? 'reciprocal';
@@ -566,9 +576,16 @@ export async function renderImage(
       onProgress?.(engine.progress.done, engine.progress.total);
     }
     const enc = device.createCommandEncoder();
-    engine.encodeDisplay(enc, out.view, req.display);
+    if (req.surface) {
+      surface = new Surface(device, 'rgba8unorm');
+      surface.encode(enc, {
+        hist: engine.histogram!, histW: width, histH: height, target: out.view, targetW: width, targetH: height,
+        display: req.display, surface: req.surface.params, cellPx: req.surface.cellPx,
+      });
+    } else engine.encodeDisplay(enc, out.view, req.display);
     return await out.read(enc);
   } finally {
+    surface?.destroy();
     out.destroy();
     engine.destroy();
   }
