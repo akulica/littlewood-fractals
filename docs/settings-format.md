@@ -3,7 +3,7 @@
 This is how another program can write a settings file that **Load…** (or drag-and-drop) accepts. It covers still settings and animations. The same JSON is embedded in every export: the PNG `iTXt` chunk `littlewood-fractals`, the MP4 `comment` tag and `animation.json`. Any export is therefore also a working example.
 
 - Machine-readable schema: [`settings.schema.json`](settings.schema.json) (JSON Schema 2020-12).
-- Complete example: [`examples/zoom-animation.settings.json`](examples/zoom-animation.settings.json). It is a 3-keyframe zoom into the Littlewood set followed by a coefficient move, 241 frames.
+- Complete examples: [`examples/zoom-animation.settings.json`](examples/zoom-animation.settings.json), a 3-keyframe zoom into the Littlewood set followed by a coefficient move, 241 frames; and [`examples/3d-turntable.settings.json`](examples/3d-turntable.settings.json), a 3D animation with two cameras and one turntable turn, 150 frames.
 - The app itself is the authority: `parseMetadata` in `src/core/metadata.ts`. The test `tests/settingsSpec.test.ts` keeps this document, the schema and the parser in agreement.
 
 ## Rules for writers
@@ -81,6 +81,7 @@ The picture as a height field. The visible view rectangle lies on a plane, x in 
 | `fps` | yes | Integer 1–120. |
 | `loop` | yes | Boolean. If `true` the path returns to keyframe 0, and the last frame stops one step before it so the video loops without a stutter. |
 | `easing` | yes | `"linear"` or `"smooth"`. Smooth applies smoothstep to the **whole** timeline, not to each segment. |
+| `turntable` | yes | Optional, 3D animations. `{ "turns": number }`: see [3D animation](#3d-animation). Absent: no turntable. |
 | `brightness` | yes | `"locked"`: density per area is locked to frame 0, so a zoom keeps its brightness. `"frame0"`: every frame uses frame 0's densest pixel, so zooming in darkens. `"perFrame"`: each frame is scaled to its own densest pixel, so brightness may pulse. |
 | `quality` | yes | `1`, `0.5`, `0.25` or `0.1`: the fraction of polynomials solved per frame. `1` is final quality. |
 | `output` | yes | `"mp4"`, `"mp4+png"` or `"png"`. PNG output needs a browser that can write folders (Chrome/Edge). Otherwise, or for any other string, the current choice stays. |
@@ -101,6 +102,30 @@ The picture as a height field. The visible view rectangle lies on a plane, x in 
 - `view` is optional: a [view rectangle](#views) `{ cx, cy, halfW, halfH }`, with `halfW` and `halfH` > 0.
 - `exposure` and `gamma` are optional, but they come as a pair: one without the other is rejected.
 - **A keyframe without `view`, or without `exposure`/`gamma`, takes that value interpolated between the nearest keyframes that have it.** Before the first such keyframe and after the last one the value is held; with `loop` it wraps around. If no keyframe has a view, every frame uses `screen`. If none has exposure/gamma, every frame uses `display.exposure` and `display.gamma`.
+
+### 3D animation
+
+An animation in a file with `display.surface` is a 3D animation: every frame is drawn as a height field. Three optional additions animate the 3D settings. A file without them behaves as before: the camera, height scale and shading stay at their `display.surface` values for every frame.
+
+- **Keyframe `camera`**: `{ yaw, pitch, distance, tx, tz }` exactly as in `display.surface.camera` (yaw and pitch in radians, `distance` > 0 in world units where the plane is 2 units tall, `tx`/`tz` the look-at point on the plane).
+- **Keyframe `surface`**: `{ heightScale, shading }`, with `heightScale` ≥ 0 and `shading` in 0..1 (both required together). `cellPx` is a render setting and does not animate.
+- **`animation.turntable`**: `{ "turns": n }`, any finite number. The sign is the direction (positive increases yaw). `0` means off: it is accepted so a writer can always emit the field, and is the same as omitting it.
+
+Interpolation uses the same eased path position as the coefficients, so `easing` and `loop` apply to every channel:
+
+| Channel | Between two keyframes |
+|---|---|
+| `camera.yaw` | the shortest way round (170° to −170° passes 180°, not 0°). To spin further, use the turntable. |
+| `camera.pitch`, `tx`, `tz` | linear |
+| `camera.distance` | geometric (constant ratio per step, like the zoom) |
+| `heightScale` | geometric; linear when either end is 0 |
+| `shading` | linear |
+
+A keyframe without `camera` (or without `surface`) takes that channel from the nearest keyframes that have it. Before the first and after the last it is held, and with `loop` it wraps around. If no keyframe has a `camera`, every frame uses the camera of `display.surface` (likewise for height scale and shading).
+
+**Turntable.** The yaw of each frame is increased by 2π · `turns` · *u* / *span*, where *u* is the path position from [Timeline](#timeline) and *span* is K − 1 (K with `loop`). So the yaw advances by exactly `turns` full turns over the whole path, following the easing (with `smooth` it starts and ends slowly). It is added to the keyframed camera, or to the `display.surface` camera when no keyframe has one. For a seamless looping video use `loop: true` and a whole number of `turns`: the last frame stops one step before the full turns, so the next frame is the first one again.
+
+PNG frames of a 3D animation carry `frame.surface` = `{ camera, heightScale, shading, cellPx }`: what that frame was drawn with (`cellPx` in output pixels). Load ignores it; omit it when writing.
 
 ## Views
 
@@ -135,7 +160,7 @@ For example, 120 keyframes at 60 frames with linear easing shows only every othe
 ## Versioning
 
 - The schema string changes, to `littlewood-fractals/2` and so on, only for changes that old readers would misread.
-- New **optional** fields are added without a version change; `fractal.enumeration`, `unverified`, `animation.batchAuto` and `frame.batch` were added this way. Their absence always means the old behaviour.
+- New **optional** fields are added without a version change; `fractal.enumeration`, `unverified`, `animation.batchAuto`, `frame.batch`, `display.surface`, the keyframe `camera` and `surface`, `animation.turntable` and `frame.surface` were added this way. Their absence always means the old behaviour.
 - Writers should emit only the fields listed here. Readers ignore anything else.
 
 ## Checking a generated file

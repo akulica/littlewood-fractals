@@ -1,7 +1,7 @@
 // Reproduction metadata, schema "littlewood-fractals/1": everything needed to render an export again (and to load it
 // back into the app). Pure: the UI supplies build info, GPU and clock; this module only assembles, describes and
 // validates. Stored as a PNG iTXt chunk, the MP4 comment tag, animation.json next to PNG frames, or a settings file.
-import type { Brightness, Easing, Keyframe } from './animation';
+import type { Brightness, Easing, Keyframe, Turntable } from './animation';
 import { formatComplex, type Complex } from './complex';
 import { MAX_COEFFS, MAX_DEGREE } from './enumeration';
 import type { PngText } from './png';
@@ -114,6 +114,9 @@ export interface AnimationRecord {
   fps: number;
   loop: boolean;
   easing: Easing;
+  /** Orbit the 3D camera over the timeline (yaw += 2π · turns · eased position; the sign is the direction, 0 = off).
+   * Absent: no turntable. */
+  turntable?: Turntable;
   brightness: Brightness;
   quality: number;
   /** Frames per splatFrames / splatFramesCoop batch (warm-start chains are this long, so it affects f32 rounding).
@@ -140,6 +143,9 @@ export interface FrameRecord {
   /** The batch this frame was solved in: its first frame (the warm-start chain restarted cold there) and its size.
    * Absent: every batch had animation.batchFrames frames. */
   batch?: { first: number; frames: number };
+  /** 3D animations: the camera, height scale, shading and cell size (output pixels) this frame was drawn with.
+   * Absent: a 2D frame. */
+  surface?: { camera: Camera; heightScale: number; shading: number; cellPx: number };
 }
 
 export interface Metadata {
@@ -166,6 +172,8 @@ const copyKey = (k: Keyframe): Keyframe => ({
   coeffs: k.coeffs.map((c) => ({ re: c.re, im: c.im })),
   ...(k.view && { view: { ...k.view } }),
   ...(k.exposure !== undefined && k.gamma !== undefined && { exposure: k.exposure, gamma: k.gamma }),
+  ...(k.camera && { camera: { ...k.camera } }),
+  ...(k.surface && { surface: { ...k.surface } }),
 });
 
 /** Assembles the record with a fixed key order and deep copies (later UI changes cannot leak in); optional parts
@@ -181,8 +189,8 @@ export function buildMetadata(m: MetadataInput): Metadata {
     screen: { ...m.screen },
     ...(m.output && { output: { ...m.output } }),
     display: { ...m.display, ...(m.display.surface && { surface: { ...m.display.surface, camera: { ...m.display.surface.camera } } }) },
-    ...(m.animation && { animation: { ...m.animation, keyframes: m.animation.keyframes.map(copyKey) } }),
-    ...(m.frame && { frame: { ...m.frame, coeffs: m.frame.coeffs.map((c) => ({ re: c.re, im: c.im })), view: { ...m.frame.view }, ...(m.frame.batch && { batch: { ...m.frame.batch } }) } }),
+    ...(m.animation && { animation: { ...m.animation, keyframes: m.animation.keyframes.map(copyKey), ...(m.animation.turntable && { turntable: { ...m.animation.turntable } }) } }),
+    ...(m.frame && { frame: { ...m.frame, coeffs: m.frame.coeffs.map((c) => ({ re: c.re, im: c.im })), view: { ...m.frame.view }, ...(m.frame.batch && { batch: { ...m.frame.batch } }), ...(m.frame.surface && { surface: { ...m.frame.surface, camera: { ...m.frame.surface.camera } } }) } }),
   };
 }
 
@@ -264,6 +272,14 @@ function rect(x: unknown, path: string): ViewRect {
   return { cx: num(o, 'cx', path), cy: num(o, 'cy', path), halfW: positive(o, 'halfW', path), halfH: positive(o, 'halfH', path) };
 }
 
+function cameraRecord(x: unknown, path: string): Camera {
+  const o = obj(x, path);
+  return { yaw: num(o, 'yaw', path), pitch: num(o, 'pitch', path), distance: positive(o, 'distance', path), tx: num(o, 'tx', path), tz: num(o, 'tz', path) };
+}
+const heightScale = (o: Obj, path: string) => num(o, 'heightScale', path, (v) => v >= 0, 'a number ≥ 0');
+const shading = (o: Obj, path: string) => num(o, 'shading', path, (v) => v >= 0 && v <= 1, 'a number in 0..1');
+const cellPx = (o: Obj, path: string) => num(o, 'cellPx', path, (v) => v >= 1, 'a number ≥ 1');
+
 const KINDS = ['image', 'animation', 'frame', 'settings'] as const;
 const EASINGS = ['smooth', 'linear'] as const;
 const BRIGHTNESS = ['locked', 'frame0', 'perFrame'] as const;
@@ -333,14 +349,7 @@ export function parseMetadata(json: string): Metadata {
   if (display.surface !== undefined) {
     const path = 'display.surface';
     const sf = obj(display.surface, path);
-    const cam = obj(sf.camera, `${path}.camera`);
-    const cp = `${path}.camera`;
-    m.display.surface = {
-      heightScale: num(sf, 'heightScale', path, (v) => v >= 0, 'a number ≥ 0'),
-      cellPx: num(sf, 'cellPx', path, (v) => v >= 1, 'a number ≥ 1'),
-      shading: num(sf, 'shading', path, (v) => v >= 0 && v <= 1, 'a number in 0..1'),
-      camera: { yaw: num(cam, 'yaw', cp), pitch: num(cam, 'pitch', cp), distance: positive(cam, 'distance', cp), tx: num(cam, 'tx', cp), tz: num(cam, 'tz', cp) },
-    };
+    m.display.surface = { heightScale: heightScale(sf, path), cellPx: cellPx(sf, path), shading: shading(sf, path), camera: cameraRecord(sf.camera, `${path}.camera`) };
     if (sf.outputCellPx !== undefined) m.display.surface.outputCellPx = positive(sf, 'outputCellPx', path);
   }
   if (raw.output !== undefined) m.output = viewRecord(raw.output, 'output');
@@ -356,6 +365,12 @@ export function parseMetadata(json: string): Metadata {
       if (o.exposure !== undefined || o.gamma !== undefined) {
         key.exposure = positive(o, 'exposure', path);
         key.gamma = positive(o, 'gamma', path);
+      }
+      if (o.camera !== undefined) key.camera = cameraRecord(o.camera, `${path}.camera`);
+      if (o.surface !== undefined) {
+        const sp = `${path}.surface`;
+        const so = obj(o.surface, sp);
+        key.surface = { heightScale: heightScale(so, sp), shading: shading(so, sp) };
       }
       return key;
     });
@@ -373,6 +388,7 @@ export function parseMetadata(json: string): Metadata {
       codec: a.codec === null ? null : str(a, 'codec', 'animation'),
       bitrate: a.bitrate === null ? null : positive(a, 'bitrate', 'animation'),
     };
+    if (a.turntable !== undefined) m.animation.turntable = { turns: num(obj(a.turntable, 'animation.turntable'), 'turns', 'animation.turntable') };
   }
   if (raw.frame !== undefined) {
     const f = obj(raw.frame, 'frame');
@@ -389,6 +405,11 @@ export function parseMetadata(json: string): Metadata {
     if (f.batch !== undefined) {
       const b = obj(f.batch, 'frame.batch');
       m.frame.batch = { first: int(b, 'first', 'frame.batch', 0, 100_000), frames: int(b, 'frames', 'frame.batch', 1, 1 << 10) };
+    }
+    if (f.surface !== undefined) {
+      const sp = 'frame.surface';
+      const so = obj(f.surface, sp);
+      m.frame.surface = { camera: cameraRecord(so.camera, `${sp}.camera`), heightScale: heightScale(so, sp), shading: shading(so, sp), cellPx: cellPx(so, sp) };
     }
   }
   return m;
@@ -409,7 +430,7 @@ export interface LoadedState {
   unverified: UnverifiedOptions;
   /** Export / animation size (Save PNG W x H). */
   size?: { width: number; height: number };
-  animation?: { keyframes: Keyframe[]; frames: number; fps: number; loop: boolean; easing: Easing; brightness: Brightness; quality: number; output: string };
+  animation?: { keyframes: Keyframe[]; frames: number; fps: number; loop: boolean; easing: Easing; turntable?: Turntable; brightness: Brightness; quality: number; output: string };
 }
 
 /** The app state recorded in `m` (the screen at export time, not a single frame's interpolated state). */
@@ -429,8 +450,8 @@ export function stateFromMetadata(m: Metadata): LoadedState {
   }
   if (m.output) state.size = { width: m.output.width, height: m.output.height };
   if (m.animation) {
-    const { keyframes, frames, fps, loop, easing, brightness, quality, output } = m.animation;
-    state.animation = { keyframes: keyframes.map(copyKey), frames, fps, loop, easing, brightness, quality, output };
+    const { keyframes, frames, fps, loop, easing, turntable, brightness, quality, output } = m.animation;
+    state.animation = { keyframes: keyframes.map(copyKey), frames, fps, loop, easing, ...(turntable && { turntable: { ...turntable } }), brightness, quality, output };
   }
   return state;
 }

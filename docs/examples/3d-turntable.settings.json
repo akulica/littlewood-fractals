@@ -1,0 +1,135 @@
+{
+  "schema": "littlewood-fractals/1",
+  "kind": "settings",
+  "build": {
+    "version": "external",
+    "commit": "my-generator 1.0",
+    "builtAt": "2026-10-20T12:00:00Z"
+  },
+  "environment": {
+    "gpu": {
+      "vendor": "",
+      "architecture": "",
+      "device": "",
+      "description": ""
+    },
+    "userAgent": "my-generator 1.0",
+    "timestamp": "2026-10-20T12:00:00Z"
+  },
+  "fractal": {
+    "coeffs": [
+      {
+        "re": 1,
+        "im": 0
+      },
+      {
+        "re": -1,
+        "im": 0
+      }
+    ],
+    "degree": 16,
+    "maxIter": 32,
+    "tol": 1e-05,
+    "pinned": false,
+    "ordering": "golden",
+    "kernel": "perPoly",
+    "enumeration": "reciprocal"
+  },
+  "screen": {
+    "cx": 0,
+    "cy": 0,
+    "pxPerUnit": 270,
+    "width": 1920,
+    "height": 1080,
+    "dpr": 1
+  },
+  "output": {
+    "cx": 0,
+    "cy": 0,
+    "pxPerUnit": 270,
+    "width": 1920,
+    "height": 1080
+  },
+  "display": {
+    "colorMode": 1,
+    "exposure": 1.2,
+    "gamma": 0.6,
+    "countScale": 1,
+    "rings": false,
+    "surface": {
+      "heightScale": 0.6,
+      "cellPx": 2,
+      "shading": 0.8,
+      "camera": {
+        "yaw": 0,
+        "pitch": 0.75,
+        "distance": 3.2,
+        "tx": 0,
+        "tz": 0
+      }
+    }
+  },
+  "animation": {
+    "keyframes": [
+      {
+        "coeffs": [
+          {
+            "re": 1,
+            "im": 0
+          },
+          {
+            "re": -1,
+            "im": 0
+          }
+        ],
+        "camera": {
+          "yaw": 0,
+          "pitch": 1.0,
+          "distance": 4.0,
+          "tx": 0,
+          "tz": 0
+        },
+        "surface": {
+          "heightScale": 0.4,
+          "shading": 0.8
+        }
+      },
+      {
+        "coeffs": [
+          {
+            "re": 1,
+            "im": 0
+          },
+          {
+            "re": -1,
+            "im": 0
+          }
+        ],
+        "camera": {
+          "yaw": 0,
+          "pitch": 0.5,
+          "distance": 2.4,
+          "tx": 0,
+          "tz": 0
+        },
+        "surface": {
+          "heightScale": 0.9,
+          "shading": 0.8
+        }
+      }
+    ],
+    "frames": 150,
+    "fps": 30,
+    "loop": true,
+    "easing": "linear",
+    "turntable": {
+      "turns": 1
+    },
+    "brightness": "locked",
+    "quality": 1,
+    "batchFrames": 8,
+    "output": "mp4",
+    "codec": "avc",
+    "bitrate": null
+  }
+}

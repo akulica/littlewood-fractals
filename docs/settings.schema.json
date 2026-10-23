@@ -82,17 +82,7 @@
             "heightScale": { "type": "number", "minimum": 0, "description": "World height of the densest cell; the plane is 2 units tall (x in [-aspect, aspect], z in [-1, 1]). The slider clamps to 0..2 on Load." },
             "cellPx": { "type": "number", "minimum": 1, "description": "Screen pixels per mesh cell. Load picks the nearest of 1, 2, 4, 8." },
             "shading": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 = unlit 2D colours, 1 = full directional lighting." },
-            "camera": {
-              "type": "object",
-              "required": ["yaw", "pitch", "distance", "tx", "tz"],
-              "properties": {
-                "yaw": { "type": "number", "description": "Radians around the vertical axis; 0 looks from +z (the picture upright)." },
-                "pitch": { "type": "number", "description": "Elevation in radians; the app clamps to 0.02..PI/2-0.001 (straight down)." },
-                "distance": { "type": "number", "exclusiveMinimum": 0, "description": "From the target, world units; the app clamps to 0.05..20." },
-                "tx": { "type": "number", "description": "Look-at point on the plane (x)." },
-                "tz": { "type": "number", "description": "Look-at point on the plane (z; -1 is the picture's top edge)." }
-              }
-            },
+            "camera": { "$ref": "#/$defs/camera" },
             "outputCellPx": { "type": "number", "exclusiveMinimum": 0, "description": "Optional, ignored by Load: output pixels per mesh cell actually used by an export." }
           }
         }
@@ -107,6 +97,12 @@
         "fps": { "type": "integer", "minimum": 1, "maximum": 120 },
         "loop": { "type": "boolean" },
         "easing": { "enum": ["smooth", "linear"] },
+        "turntable": {
+          "type": "object",
+          "description": "Optional. 3D animations: orbit the camera, yaw += 2π · turns · (eased path position), on top of the keyframed camera (else the live one). The sign is the direction; 0 = off. With loop and a whole number of turns the video loops seamlessly. Absent: no turntable.",
+          "required": ["turns"],
+          "properties": { "turns": { "type": "number", "description": "Full turns over the whole animation (1 = 360°); negative = the other way; 0 = off." } }
+        },
         "brightness": { "enum": ["locked", "frame0", "perFrame"] },
         "quality": { "enum": [1, 0.5, 0.25, 0.1], "description": "Fraction of the polynomials solved per frame (1 = final)." },
         "batchFrames": { "type": "integer", "minimum": 1, "maximum": 1024, "description": "Ignored by Load (recomputed). Use 8." },
@@ -116,7 +112,23 @@
         "bitrate": { "oneOf": [{ "type": "number", "exclusiveMinimum": 0 }, { "type": "null" }], "description": "Ignored by Load. Must be present: null is fine." }
       }
     },
-    "frame": { "type": "object", "description": "Written into PNG frames by the app. Generators: omit. Optional frame.batch = { first, frames }: the warm-start batch the frame was solved in." }
+    "frame": {
+      "type": "object",
+      "description": "Written into PNG frames by the app. Generators: omit. Optional frame.batch = { first, frames }: the warm-start batch the frame was solved in. Optional frame.surface: what a 3D frame was drawn with. Ignored by Load.",
+      "properties": {
+        "surface": {
+          "type": "object",
+          "description": "Optional. 3D animation frames: the camera, height scale, shading and mesh cell size (output pixels) of this frame.",
+          "required": ["camera", "heightScale", "shading", "cellPx"],
+          "properties": {
+            "camera": { "$ref": "#/$defs/camera" },
+            "heightScale": { "type": "number", "minimum": 0 },
+            "shading": { "type": "number", "minimum": 0, "maximum": 1 },
+            "cellPx": { "type": "number", "minimum": 1, "description": "Output pixels per mesh cell." }
+          }
+        }
+      }
+    }
   },
   "$defs": {
     "complex": {
@@ -134,6 +146,18 @@
         "pxPerUnit": { "type": "number", "exclusiveMinimum": 0 },
         "width": { "type": "integer", "minimum": 1, "maximum": 65536 },
         "height": { "type": "integer", "minimum": 1, "maximum": 65536 }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "description": "Orbit camera around the target (tx, 0, tz).",
+      "required": ["yaw", "pitch", "distance", "tx", "tz"],
+      "properties": {
+        "yaw": { "type": "number", "description": "Radians around the vertical axis; 0 looks from +z (the picture upright)." },
+        "pitch": { "type": "number", "description": "Elevation in radians; the app clamps to 0.02..PI/2-0.001 (straight down)." },
+        "distance": { "type": "number", "exclusiveMinimum": 0, "description": "From the target, world units; the app clamps to 0.05..20." },
+        "tx": { "type": "number", "description": "Look-at point on the plane (x)." },
+        "tz": { "type": "number", "description": "Look-at point on the plane (z; -1 is the picture's top edge)." }
       }
     },
     "viewRect": {
@@ -154,7 +178,17 @@
         "coeffs": { "$ref": "#/$defs/coeffList", "description": "Same length as fractal.coeffs." },
         "view": { "$ref": "#/$defs/viewRect" },
         "exposure": { "type": "number", "exclusiveMinimum": 0 },
-        "gamma": { "type": "number", "exclusiveMinimum": 0 }
+        "gamma": { "type": "number", "exclusiveMinimum": 0 },
+        "camera": { "$ref": "#/$defs/camera", "description": "Optional, 3D animations: the orbit camera at this keyframe." },
+        "surface": {
+          "type": "object",
+          "description": "Optional, 3D animations: height scale and shading at this keyframe.",
+          "required": ["heightScale", "shading"],
+          "properties": {
+            "heightScale": { "type": "number", "minimum": 0 },
+            "shading": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
       },
       "dependentRequired": { "exposure": ["gamma"], "gamma": ["exposure"] }
     }

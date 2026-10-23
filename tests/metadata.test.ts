@@ -122,6 +122,68 @@ describe('parseMetadata', () => {
     bad.frame.batch = { first: -1, frames: 4 };
     expect(() => parseMetadata(JSON.stringify(bad))).toThrow(MetadataError);
   });
+  it('3D animation: keyframe camera/surface, turntable and frame.surface round-trip through builder -> parse -> Load state', () => {
+    const cam = (yaw: number) => ({ yaw, pitch: 0.9, distance: 2.5, tx: 0.1, tz: -0.2 });
+    const keyframes = [
+      { ...input.animation!.keyframes[0], camera: cam(0.1), surface: { heightScale: 0.4, shading: 0.5 } },
+      { ...input.animation!.keyframes[1] },
+      { ...input.animation!.keyframes[2], camera: cam(-3) },
+    ];
+    const surface = { camera: cam(1.5), heightScale: 0.45, shading: 0.5, cellPx: 4.4 };
+    const src: MetadataInput = {
+      ...input,
+      animation: { ...input.animation!, keyframes, turntable: { turns: -1.5 } },
+      frame: { ...input.frame!, surface },
+    };
+    const m = buildMetadata(src);
+    // deep copies: nothing is shared with the input
+    expect(m.animation!.keyframes[0].camera).not.toBe(keyframes[0].camera);
+    expect(m.animation!.keyframes[0].surface).not.toBe(keyframes[0].surface);
+    expect(m.animation!.turntable).not.toBe(src.animation!.turntable);
+    expect(m.frame!.surface!.camera).not.toBe(surface.camera);
+    const back = parseMetadata(JSON.stringify(m));
+    expect(back).toEqual(m);
+    expect(back.animation!.keyframes[1].camera).toBeUndefined();
+    const st = stateFromMetadata(back);
+    expect(st.animation!.turntable).toEqual({ turns: -1.5 });
+    expect(st.animation!.keyframes).toEqual(keyframes);
+    expect(st.animation!.keyframes[0]).not.toBe(back.animation!.keyframes[0]);
+    expect(st.animation!.keyframes[0].camera).not.toBe(back.animation!.keyframes[0].camera);
+  });
+  it('3D animation fields are optional: without them nothing appears in the record or the Load state', () => {
+    const m = parseMetadata(JSON.stringify(buildMetadata(input)));
+    expect('turntable' in m.animation!).toBe(false);
+    expect(m.frame!.surface).toBeUndefined();
+    expect('turntable' in stateFromMetadata(m).animation!).toBe(false);
+    expect(JSON.stringify(m)).not.toMatch(/turntable|camera/);
+  });
+  it('names the bad 3D animation field', () => {
+    const base = buildMetadata({
+      ...input,
+      animation: { ...input.animation!, turntable: { turns: 1 }, keyframes: [{ ...input.animation!.keyframes[0], camera: { yaw: 0, pitch: 1, distance: 2, tx: 0, tz: 0 }, surface: { heightScale: 1, shading: 1 } }, input.animation!.keyframes[1]] },
+      frame: { ...input.frame!, surface: { camera: { yaw: 0, pitch: 1, distance: 2, tx: 0, tz: 0 }, heightScale: 1, shading: 1, cellPx: 2 } },
+    });
+    const bad = (patch: (m: Record<string, any>) => void) => () => {
+      const m = JSON.parse(JSON.stringify(base));
+      patch(m);
+      return parseMetadata(JSON.stringify(m));
+    };
+    expect(bad(() => {})).not.toThrow();
+    expect(bad((m) => (m.animation.keyframes[0].camera.distance = 0))).toThrow(/keyframes\[0\]\.camera\.distance must be a positive number/);
+    expect(bad((m) => delete m.animation.keyframes[0].camera.yaw)).toThrow(/keyframes\[0\]\.camera\.yaw must be a finite number/);
+    expect(bad((m) => (m.animation.keyframes[0].camera = 'front'))).toThrow(/keyframes\[0\]\.camera must be an object/);
+    expect(bad((m) => (m.animation.keyframes[0].surface.shading = 2))).toThrow(/keyframes\[0\]\.surface\.shading must be a number in 0\.\.1/);
+    expect(bad((m) => (m.animation.keyframes[0].surface.heightScale = -1))).toThrow(/keyframes\[0\]\.surface\.heightScale must be a number ≥ 0/);
+    expect(bad((m) => delete m.animation.keyframes[0].surface.shading)).toThrow(/keyframes\[0\]\.surface\.shading/);
+    expect(bad((m) => (m.animation.turntable = '1'))).toThrow(/animation\.turntable must be an object/);
+    expect(bad((m) => (m.animation.turntable.turns = '1'))).toThrow(/animation\.turntable\.turns must be a finite number/);
+    expect(bad((m) => (m.animation.turntable.turns = null))).toThrow(/animation\.turntable\.turns/);
+    expect(bad((m) => delete m.animation.turntable.turns)).toThrow(/animation\.turntable\.turns/);
+    expect(bad((m) => (m.animation.turntable.turns = 0))).not.toThrow(); // 0 = off
+    expect(bad((m) => (m.frame.surface.cellPx = 0.5))).toThrow(/frame\.surface\.cellPx must be a number ≥ 1/);
+    expect(bad((m) => (m.frame.surface.camera.distance = -1))).toThrow(/frame\.surface\.camera\.distance/);
+    expect(bad((m) => delete m.frame.surface.camera)).toThrow(/frame\.surface\.camera must be an object/);
+  });
   it('fractal.enumeration is optional: recorded when given, files without it still load', () => {
     for (const enumeration of ['reciprocal', 'plain'] as const) {
       const m = buildMetadata({ ...input, fractal: { ...input.fractal, enumeration } });

@@ -109,7 +109,7 @@ describe('docs/settings.schema.json agrees with parseMetadata', () => {
       delete d.display.surface[k];
       expect(() => parse(d), k).toThrow(MetadataError);
     }
-    for (const k of sch.properties.camera.required as string[]) {
+    for (const k of schema.$defs.camera.required as string[]) {
       const d = doc();
       delete d.display.surface.camera[k];
       expect(() => parse(d), `camera.${k}`).toThrow(MetadataError);
@@ -139,3 +139,97 @@ describe('docs/settings.schema.json agrees with parseMetadata', () => {
     expect(() => parse(withValue('generator', { name: 'x' }))).not.toThrow(); // unknown fields are ignored
   });
 });
+
+describe('docs/examples/3d-turntable.settings.json', () => {
+  const text3d = read('examples/3d-turntable.settings.json');
+  const ex = () => JSON.parse(text3d);
+  /** Sets (or with undefined deletes) a dotted path in the 3D example. */
+  function edit(path: string, value: unknown): any {
+    const doc = ex();
+    const keys = path.split('.');
+    const parent = keys.slice(0, -1).reduce((o: any, k) => o[k], doc);
+    if (value === undefined) delete parent[keys.at(-1)!];
+    else parent[keys.at(-1)!] = value;
+    return doc;
+  }
+
+  it('loads, with the documented meaning', () => {
+    const st = stateFromMetadata(parseMetadata(text3d));
+    expect(st.degree).toBe(16);
+    expect(st.coeffs).toEqual([{ re: 1, im: 0 }, { re: -1, im: 0 }]);
+    expect(st.size).toEqual({ width: 1920, height: 1080 });
+    expect(st.surface).toBeDefined();
+    const a = st.animation!;
+    expect(a).toMatchObject({ frames: 150, fps: 30, loop: true, easing: 'linear', turntable: { turns: 1 } });
+    expect(a.keyframes).toHaveLength(2);
+    expect(a.keyframes.map((k) => k.camera!.pitch)).toEqual([1, 0.5]);
+    expect(a.keyframes.map((k) => k.camera!.distance)).toEqual([4, 2.4]);
+    expect(a.keyframes[1].surface).toEqual({ heightScale: 0.9, shading: 0.8 });
+  });
+  it('a frame lands on every keyframe (loop: N = m·K) and the turntable is a whole number of turns (seamless loop)', () => {
+    const a = ex().animation;
+    expect(a.frames % a.keyframes.length).toBe(0);
+    expect(uncoveredKeyframes(a.keyframes.length, a.frames, { easing: a.easing, loop: a.loop })).toBe(0);
+    expect(Number.isInteger(a.turntable.turns)).toBe(true);
+  });
+  it('new optional fields: removing any one of them still loads', () => {
+    for (const path of ['animation.turntable', 'animation.keyframes.0.camera', 'animation.keyframes.1.surface', 'display.surface']) {
+      expect(() => parse(edit(path, undefined)), path).not.toThrow();
+    }
+  });
+  it('schema: optional, shaped like the code, limits equal the code constants', () => {
+    const kf = schema.$defs.keyframe;
+    expect(kf.required).toEqual(['coeffs']);
+    expect(kf.properties.camera.$ref).toBe('#/$defs/camera');
+    expect(schema.$defs.camera.required).toEqual(['yaw', 'pitch', 'distance', 'tx', 'tz']);
+    expect(schema.properties.display.properties.surface.properties.camera.$ref).toBe('#/$defs/camera');
+    expect(schema.properties.animation.required).not.toContain('turntable');
+    expect(schema.properties.animation.properties.turntable.required).toEqual(['turns']);
+    expect(kf.properties.surface.required).toEqual(['heightScale', 'shading']);
+    // schema limits for keyframe.surface == display.surface == frame.surface == the parser's
+    const ds = schema.properties.display.properties.surface.properties;
+    const fs = schema.properties.frame.properties.surface.properties;
+    for (const props of [kf.properties.surface.properties, fs]) {
+      expect(props.heightScale.minimum).toBe(ds.heightScale.minimum);
+      expect([props.shading.minimum, props.shading.maximum]).toEqual([ds.shading.minimum, ds.shading.maximum]);
+    }
+    expect(fs.cellPx.minimum).toBe(ds.cellPx.minimum);
+    expect(schema.properties.frame.properties.surface.required).toEqual(['camera', 'heightScale', 'shading', 'cellPx']);
+    // boundary values the schema allows load; just outside is refused
+    const sp = 'animation.keyframes.0.surface';
+    expect(() => parse(edit(sp, { heightScale: kf.properties.surface.properties.heightScale.minimum, shading: kf.properties.surface.properties.shading.maximum }))).not.toThrow();
+    expect(() => parse(edit(sp, { heightScale: -0.01, shading: 0.5 }))).toThrow(MetadataError);
+    expect(() => parse(edit(sp, { heightScale: 1, shading: 1.01 }))).toThrow(MetadataError);
+    expect(() => parse(edit(sp, { heightScale: 1, shading: -0.01 }))).toThrow(MetadataError);
+  });
+  it('out-of-range values are refused with a message naming the path', () => {
+    const kc = 'animation.keyframes.0.camera';
+    const cam = ex().animation.keyframes[0].camera;
+    expect(() => parse(edit(`${kc}.distance`, 0))).toThrow(/animation\.keyframes\[0\]\.camera\.distance must be a positive number/);
+    expect(() => parse(edit(`${kc}.distance`, -2))).toThrow(/camera\.distance/);
+    expect(() => parse(edit(`${kc}.pitch`, '1'))).toThrow(/camera\.pitch must be a finite number/);
+    expect(() => parse(edit(`${kc}.yaw`, undefined))).toThrow(/camera\.yaw/);
+    expect(() => parse(edit(kc, { ...cam, tx: null }))).toThrow(/camera\.tx/);
+    expect(() => parse(edit('animation.keyframes.1.surface.shading', 2))).toThrow(/animation\.keyframes\[1\]\.surface\.shading must be a number in 0\.\.1/);
+    expect(() => parse(edit('animation.keyframes.1.surface.heightScale', -1))).toThrow(/surface\.heightScale must be a number ≥ 0/);
+    expect(() => parse(edit('animation.keyframes.1.surface.heightScale', undefined))).toThrow(/surface\.heightScale/);
+    expect(() => parse(edit('animation.turntable', '1'))).toThrow(/animation\.turntable must be an object/);
+    expect(() => parse(edit('animation.turntable.turns', '1'))).toThrow(/animation\.turntable\.turns must be a finite number/);
+    expect(() => parse(edit('animation.turntable.turns', undefined))).toThrow(/animation\.turntable\.turns/);
+    expect(() => parse(edit('animation.turntable.turns', 0))).not.toThrow(); // 0 = off
+    expect(() => parse(edit('animation.turntable.turns', -2.5))).not.toThrow(); // negative = the other way
+  });
+  it('frame.surface: optional in the schema and the parser, validated when present', () => {
+    const fr = { index: 0, coeffs: [{ re: 1, im: 0 }, { re: -1, im: 0 }], view: { cx: 0, cy: 0, pxPerUnit: 270 }, exposure: 1, gamma: 0.6, countScale: 1, fixedMax: 0, surface: { camera: cam3(), heightScale: 0.5, shading: 0.8, cellPx: 2 } };
+    expect(parse(edit('frame', fr)).frame!.surface).toEqual(fr.surface);
+    expect(() => parse(edit('frame', { ...fr, surface: undefined }))).not.toThrow();
+    expect(() => parse(edit('frame', { ...fr, surface: { ...fr.surface, cellPx: 0 } }))).toThrow(/frame\.surface\.cellPx/);
+    expect(() => parse(edit('frame', { ...fr, surface: { ...fr.surface, camera: { ...cam3(), distance: 0 } } }))).toThrow(/frame\.surface\.camera\.distance/);
+  });
+  it('is documented', () => {
+    const md = read('settings-format.md');
+    for (const word of ['`animation.turntable`', 'Keyframe `camera`', 'Keyframe `surface`', '`frame.surface`', '3d-turntable.settings.json']) expect(md, word).toContain(word);
+  });
+});
+
+const cam3 = () => ({ yaw: 0.2, pitch: 0.8, distance: 3, tx: 0, tz: 0 });
