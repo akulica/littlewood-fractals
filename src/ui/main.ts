@@ -386,7 +386,13 @@ async function start(): Promise<void> {
     displayDirty = true;
     placeHandles();
   }
-  modeSelect.addEventListener('change', showMode);
+  modeSelect.addEventListener('change', () => {
+    showMode();
+    // The turntable only exists in 3D: Preview / timeline availability and the hint change with the mode.
+    if (keys.length < 2 && !turntableOn()) stopPlay();
+    updateKeys();
+    updateAnimHint();
+  });
   for (const input of [heightInput, cellSelect, shadingInput]) input.addEventListener('input', () => (displayDirty = true));
   el('resetCamera').addEventListener('click', () => {
     setCamera(defaultCamera());
@@ -772,7 +778,7 @@ async function start(): Promise<void> {
     updateFramesHint();
   });
   for (const input of [turntableInput, turntableTurnsInput]) {
-    input.addEventListener('input', () => {
+    input.addEventListener(input === turntableInput ? 'change' : 'input', () => {
       if (!turntableOn()) {
         releaseBaseCamera(); // no turntable (any more): the camera a preview turned goes back
         if (keys.length < 2) stopPlay();
