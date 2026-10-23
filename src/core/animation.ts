@@ -1,5 +1,6 @@
 import type { Complex } from './complex';
 import { leadingFixable } from './enumeration';
+import type { Camera, SurfaceParams } from './surface';
 import type { ViewRect } from './view';
 
 /** One coefficient set; every keyframe of an animation has the same length k. */
@@ -9,7 +10,7 @@ export type Easing = 'linear' | 'smooth';
 /**
  * One animation keyframe. The coefficients are always there; the view and the exposure/gamma pair are optional
  * ("Attach view", "Attach exposure/gamma"): keyframes without them take the value interpolated between the nearest
- * keyframes that have them.
+ * keyframes that have them. The 3D channels (camera; height scale + shading) work the same way, each attached on its own.
  */
 export interface Keyframe {
   coeffs: Complex[];
@@ -17,14 +18,24 @@ export interface Keyframe {
   view?: ViewRect;
   exposure?: number;
   gamma?: number;
+  /** 3D orbit camera ("Attach camera"). */
+  camera?: Camera;
+  /** 3D height scale and shading ("Attach height/shading"). */
+  surface?: SurfaceKey;
 }
 
-/** Everything that varies along the timeline, at one moment. */
+/** The animatable part of the 3D surface settings (the rest, cellPx, is a render setting). */
+export type SurfaceKey = Pick<SurfaceParams, 'heightScale' | 'shading'>;
+
+/** Everything that varies along the timeline, at one moment. camera / surface: undefined when no keyframe carries
+ * them (and, for the camera, no turntable is on): the caller then uses its live camera / surface settings. */
 export interface PathState {
   coeffs: Complex[];
   view: ViewRect;
   exposure: number;
   gamma: number;
+  camera?: Camera;
+  surface?: SurfaceKey;
 }
 
 /** Used for a channel no keyframe carries: the current screen view / sliders. */
@@ -32,12 +43,21 @@ export interface PathFallback {
   view: ViewRect;
   exposure: number;
   gamma: number;
+  /** The live camera: the base of a turntable when no keyframe carries a camera. Unused otherwise. */
+  camera?: Camera;
 }
 
 export interface PathOptions {
   easing: Easing;
   /** Return to the first keyframe at the end, so the video loops. */
   loop: boolean;
+  /** Orbit the camera: yaw += 2π · turns · (eased timeline position), on top of the keyframed or live camera.
+   * The sign is the direction. With loop and a whole number of turns the video loops seamlessly. */
+  turntable?: Turntable;
+}
+
+export interface Turntable {
+  turns: number;
 }
 
 /**
@@ -138,16 +158,58 @@ const mixDisplay = (a: { exposure: number; gamma: number }, b: { exposure: numbe
   gamma: a.gamma * (1 - f) + b.gamma * f,
 });
 
+const TAU = 2 * Math.PI;
+
+/** a -> b the short way round: the difference wrapped into (-π, π]. */
+function shortestAngle(a: number, b: number): number {
+  const d = b - a;
+  return d - TAU * Math.ceil(d / TAU - 0.5);
+}
+
+/** Both ends strictly positive: geometric (log-linear), like the zoom; otherwise (a zero or negative end) linear. */
+const mixScale = (a: number, b: number, f: number) => (a > 0 && b > 0 ? a ** (1 - f) * b ** f : a * (1 - f) + b * f);
+
+/**
+ * Camera between a and b: yaw the shortest way round (170° -> -170° passes 180°, not 0°), pitch linear, distance
+ * geometric (a dolly feels even in ratio, like the zoom), target linear. Exact at f = 0 (and at f = 1 up to the yaw
+ * wrapping into the other 2π-branch, which is the same view).
+ */
+export function interpolateCamera(a: Camera, b: Camera, f: number): Camera {
+  return {
+    yaw: a.yaw + shortestAngle(a.yaw, b.yaw) * f,
+    pitch: a.pitch * (1 - f) + b.pitch * f,
+    distance: mixScale(a.distance, b.distance, f),
+    tx: a.tx * (1 - f) + b.tx * f,
+    tz: a.tz * (1 - f) + b.tz * f,
+  };
+}
+
+/** Height scale geometric (it multiplies; 0 -> 1 falls back to linear), shading linear (a 0..1 blend, continuous). */
+export function interpolateSurface(a: SurfaceKey, b: SurfaceKey, f: number): SurfaceKey {
+  return { heightScale: mixScale(a.heightScale, b.heightScale, f), shading: a.shading * (1 - f) + b.shading * f };
+}
+
 /**
  * Full state at timeline position t: coefficients as interpolateAt, the view by interpolateView, exposure
- * geometrically, gamma linearly. Every channel uses the same eased position, so loop and easing apply to all.
+ * geometrically, gamma linearly, camera by interpolateCamera, height/shading by interpolateSurface. Every channel
+ * uses the same eased position, so loop and easing apply to all. The turntable adds 2π · turns · (eased t) to the
+ * yaw (the eased position over its span, so it is exactly `turns` turns from t = 0 to t = 1); its base is the
+ * keyframed camera, else fallback.camera (required then).
  */
 export function stateAt(keys: Keyframe[], t: number, opts: PathOptions, fallback: PathFallback): PathState {
   const coeffs = interpolateAt(keys.map((k) => k.coeffs), t, opts);
   const u = pathPosition(t, keys.length, opts);
   const view = channelAt(keys, u, opts.loop, (k) => k.view, interpolateView) ?? fallback.view;
   const display = channelAt(keys, u, opts.loop, displayOf, mixDisplay) ?? fallback;
-  return { coeffs, view, exposure: display.exposure, gamma: display.gamma };
+  const surface = channelAt(keys, u, opts.loop, (k) => k.surface, interpolateSurface);
+  let camera = channelAt(keys, u, opts.loop, (k) => k.camera, interpolateCamera);
+  if (opts.turntable) {
+    const base = camera ?? fallback.camera;
+    if (!base) throw new RangeError('a turntable needs a base camera: a keyframe camera or fallback.camera');
+    const span = opts.loop ? keys.length : keys.length - 1;
+    camera = { ...base, yaw: base.yaw + TAU * opts.turntable.turns * (u / span) };
+  }
+  return { coeffs, view, exposure: display.exposure, gamma: display.gamma, camera, surface };
 }
 
 /** Timeline position where keyframe `index` is reached: the inverse of the easing (smoothstep inverts in closed form). */
