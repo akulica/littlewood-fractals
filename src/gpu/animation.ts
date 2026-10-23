@@ -2,8 +2,10 @@ import { BatchPlanner, batchFrames, frameBrightness, pinnable, type Brightness }
 import type { Complex } from '../core/complex';
 import { totalPolys } from '../core/enumeration';
 import { nextBudget, type Kernel } from '../core/schedule';
+import type { SurfaceParams } from '../core/surface';
 import { worldToPixel, type View } from '../core/view';
 import { Engine, RgbaReadback, framesKernel, type DisplayParams, type Enumeration, type FramesKernel } from './engine';
+import { Surface } from './surface';
 
 /** Fraction of each frame's polynomials to render (a golden-order prefix: unbiased, just noisier). */
 export type DraftQuality = 1 | 0.5 | 0.25 | 0.1;
@@ -22,6 +24,13 @@ export interface AnimationRequest {
   display: DisplayParams;
   /** Per-frame exposure and gamma (exposure/gamma keyframes); default display's. */
   displayFrames?: { exposure: number; gamma: number }[];
+  /** 3D mode: one resolved surface (camera, heightScale, shading, cellPx) per frame, same length as coeffFrames. Every
+   * frame is then drawn as a height field (gpu/surface) instead of the flat picture; rings are not drawn. Brightness
+   * works as in 2D but in the surface's units: the reference is frame 0's densest mesh cell (mean root count per
+   * pixel, Surface.readMax) and the result's fixedMax is in that unit. */
+  surfaceFrames?: SurfaceParams[];
+  /** 3D: histogram pixels per mesh cell at this output size (renderImage's surface.cellPx); default each frame's cellPx. */
+  surfaceCellPx?: number;
   /** Coefficient rings in every frame, at that frame's coefficients; scale = output px per CSS px. */
   rings?: { scale: number };
   /** locked / frame0 tone-map against frame 0's densest pixel: it jumps 1.3-1.5x between adjacent frames (plan §1.3),
@@ -56,6 +65,8 @@ export interface FrameInfo {
   coeffs: Complex[];
   view: View;
   display: DisplayParams;
+  /** 3D: the camera and surface parameters this frame was drawn with. */
+  surface?: SurfaceParams;
   /** The batch this frame was solved in: its first frame (where the warm-start chain restarted cold) and its size. */
   batch: { first: number; frames: number };
 }
@@ -78,7 +89,8 @@ const TARGET_MS = 100; // per chunk, as in exports: big chunks, far below the ~2
  * batchFrames; req.batchFrames picks the size, 'auto' by timing the first batches): the splatFrames / splatFramesCoop kernel solves each polynomial for all frames of a batch in turn,
  * warm-starting from the previous frame's roots (2.2-2.6x faster than cold frames at 1080p). Then each frame's
  * histogram slice is tone-mapped, read back and passed to `sink`. Throws signal.reason when aborted (checked between
- * chunks and frames). Returns the kernel that ran (metadata).
+ * chunks and frames). Returns the kernel that ran (metadata) and fixedMax: the locked reference (0 for perFrame), in 2D the
+ * densest pixel's root count, in 3D (req.surfaceFrames) the densest mesh cell's mean root count per pixel.
  */
 export async function renderAnimation(
   device: GPUDevice,
@@ -93,6 +105,8 @@ export async function renderAnimation(
   if (views.length !== frames.length || (req.displayFrames && req.displayFrames.length !== frames.length)) {
     throw new RangeError('need one view and one exposure/gamma per frame');
   }
+  const surfaces = req.surfaceFrames;
+  if (surfaces && surfaces.length !== frames.length) throw new RangeError('need one surface per frame');
   const baseScale = req.display.countScale ?? 1;
   // Display of frame f once frame 0's densest pixel (max0) is known.
   const displayOf = (f: number, max0: number): DisplayParams => ({
@@ -114,11 +128,19 @@ export async function renderAnimation(
   engine.skipOverflowGuard = req.skipOverflowGuard ?? false;
   engine.kernel = req.kernel ?? 'perPoly';
   const out = new RgbaReadback(device, width, height);
+  let surface: Surface | null = null; // 3D: one for all frames (cell buffer, depth texture, pipelines)
   let slices: GPUBuffer | null = null;
   let fixedMax = 0;
   let unconverged = 0;
   try {
     engine.resize(width, height);
+    if (surfaces) surface = new Surface(device, 'rgba8unorm');
+    // Draws frame f into `out` from the histogram just loaded into the engine (3D), or tone-maps it (2D).
+    const encodeFrame = (enc: GPUCommandEncoder, f: number, display: DisplayParams) => {
+      if (!surface || !surfaces) return engine.encodeDisplay(enc, out.view, display);
+      surface.encode(enc, { hist: engine.histogram!, histW: width, histH: height, target: out.view, targetW: width, targetH: height, display, surface: surfaces[f], cellPx: req.surfaceCellPx });
+    };
+    let haveRef = false;
     slices = device.createBuffer({ size: perBatch * frameBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     let budget = 1 << 12; // polynomials per chunk, each solved for a whole batch of frames; adapts to TARGET_MS
     for (let first = 0; first < frames.length; ) {
@@ -146,20 +168,22 @@ export async function renderAnimation(
       unconverged += (await engine.readStats()).unconverged;
       for (let i = 0; i < batch.length; i++) {
         signal?.throwIfAborted();
-        if (req.brightness !== 'perFrame' && fixedMax === 0) {
-          // Frame 0 sets the scale: one extra tone-map pass just to find its densest pixel.
+        if (req.brightness !== 'perFrame' && !haveRef) {
+          // Frame 0 sets the scale: one extra tone-map pass just to find its densest pixel (3D: densest mesh cell).
           const enc = device.createCommandEncoder();
           engine.loadHistogram(enc, slices, i * frameBytes);
-          engine.encodeDisplay(enc, out.view, { ...displayOf(0, 0), fixedMax: 0, countScale: baseScale });
+          encodeFrame(enc, 0, { ...displayOf(0, 0), fixedMax: 0, countScale: baseScale });
           device.queue.submit([enc.finish()]);
-          fixedMax = Math.max(1, await engine.readMaxCount());
+          // Counts are integers, so >= 1 for a lit 2D frame; cell means can be fractions (floor: an empty frame 0).
+          fixedMax = surface ? Math.max(1e-6, await surface.readMax()) : Math.max(1, await engine.readMaxCount());
+          haveRef = true;
         }
         const f = first + i;
         const display = displayOf(f, fixedMax);
         const enc = device.createCommandEncoder();
         engine.loadHistogram(enc, slices, i * frameBytes);
-        engine.encodeDisplay(enc, out.view, display);
-        await sink(await out.read(enc), f, { coeffs: frames[f], view: views[f], display, batch: { first, frames: batch.length } });
+        encodeFrame(enc, f, display);
+        await sink(await out.read(enc), f, { coeffs: frames[f], view: views[f], display, surface: surfaces?.[f], batch: { first, frames: batch.length } });
         progress.frame = first + i + 1;
         onProgress?.({ ...progress });
       }
@@ -168,6 +192,7 @@ export async function renderAnimation(
     return { fixedMax, unconverged, kernel: framesKernel(engine.kernel), batch: { frames: planner.chosen, auto: planner.auto, timings: planner.timings } };
   } finally {
     slices?.destroy();
+    surface?.destroy();
     out.destroy();
     engine.destroy();
   }

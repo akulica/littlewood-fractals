@@ -20,6 +20,8 @@ export interface SurfaceDraw {
   target: GPUTextureView;
   targetW: number;
   targetH: number;
+  /** display.fixedMax > 0 tone-maps against that MEAN root count per pixel of a mesh cell (the unit of readMax) instead
+   * of the densest cell of this draw; the 2D picture's fixedMax is a per-pixel count. rings are not drawn. */
   display: DisplayParams;
   surface: SurfaceParams;
   /** Histogram pixels per mesh cell; default surface.cellPx (exports pass cellPx times their pixel ratio). */
@@ -74,7 +76,7 @@ export class Surface {
     f.set(viewProjection(d.surface.camera, d.targetW / d.targetH), 0);
     f.set([...LIGHT, 0], 16);
     u.set([d.histW, d.histH, gw, gh, d.display.colorMode], 20);
-    f.set([d.display.exposure, d.display.gamma, d.display.countScale ?? 1, d.surface.heightScale, d.surface.shading, d.histW / d.histH], 25);
+    f.set([d.display.exposure, d.display.gamma, d.display.countScale ?? 1, d.surface.heightScale, d.surface.shading, d.histW / d.histH, d.display.fixedMax ?? 0], 25);
     this.device.queue.writeBuffer(this.uniform, 0, ab);
     enc.clearBuffer(this.maxBuf);
     const c = enc.beginComputePass();

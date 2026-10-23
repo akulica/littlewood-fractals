@@ -16,7 +16,7 @@ struct Surf {          // 128 bytes, written by Surface.encode (src/gpu/surface.
   heightScale: f32,    // world height of t = 1
   shading: f32,        // 0 unlit .. 1 fully lit
   aspect: f32,         // histW / histH: the plane spans x in [-aspect, aspect], z in [-1, 1]
-  _pad: f32,
+  fixedMax: f32,       // > 0: tone-map against this mean count per pixel instead of the densest cell (locked animations)
 };
 
 @group(0) @binding(0) var<uniform> S: Surf;
@@ -53,7 +53,7 @@ fn bin(@builtin(global_invocation_id) g: vec3u) {
 // display.wgsl tone(): the 2D colour's normalised log density.
 fn toneT(c: f32) -> f32 {
   if (c <= 0.0) { return 0.0; }
-  let m = max(bitcast<f32>(maxIn), 1e-30);
+  let m = select(max(bitcast<f32>(maxIn), 1e-30), S.fixedMax, S.fixedMax > 0.0);
   return clamp(pow(log(1.0 + c * S.countScale) / log(1.0 + m * S.countScale), S.gamma) * S.exposure, 0.0, 1.0);
 }
 
