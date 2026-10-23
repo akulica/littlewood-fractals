@@ -39,7 +39,7 @@
           <button id="resetCamera" type="button">Reset camera</button>
           <button id="topCamera" type="button" title="Look straight down: the 2D framing">Top view</button>
         </div>
-        <p class="hint">drag: orbit · right/shift-drag: pan · wheel: zoom. Switch to 2D to move around the plane or drag coefficients; animations render the 2D picture.</p>
+        <p class="hint">drag: orbit · right/shift-drag: pan · wheel: zoom. Switch to 2D to move around the plane or drag coefficients. Animations render in 3D too (Animation: Attach camera, Turntable).</p>
       </div>
       <label>Kernel
         <select id="kernel">
@@ -79,11 +79,15 @@
       <details id="anim">
         <summary>Animation <span id="keyCount"></span></summary>
         <div class="row">
-          <button id="addKey" type="button" title="Store the current coefficients (and view, exposure/gamma if attached) as the next keyframe">Add keyframe</button>
+          <button id="addKey" type="button" title="Store the current coefficients (and view, exposure/gamma, 3D camera, height/shading if attached) as the next keyframe">Add keyframe</button>
           <button id="clearKeys" type="button">Clear</button>
         </div>
         <label class="check"><input id="attachView" type="checkbox" checked /> Attach view (zoom + centre)</label>
         <label class="check"><input id="attachDisplay" type="checkbox" checked /> Attach exposure/gamma</label>
+        <div id="attach3d" hidden>
+          <label class="check" title="Keyframes without a camera take the camera interpolated between the nearest keyframes that have one: yaw the short way round, pitch and target linear, distance geometric"><input id="attachCamera" type="checkbox" checked /> Attach camera (3D orbit)</label>
+          <label class="check"><input id="attachSurface" type="checkbox" checked /> Attach height/shading (3D)</label>
+        </div>
         <ol id="keyList"></ol>
         <input id="timeline" type="range" min="0" max="1" step="0.001" value="0" aria-label="timeline" disabled />
         <div class="row">
@@ -102,6 +106,11 @@
             <option value="linear">linear</option>
           </select>
         </label>
+        <div id="turntable3d" hidden>
+          <label class="check" title="Orbit the camera around the picture over the whole animation, on top of any camera keyframes (or the current camera if there are none)"><input id="turntable" type="checkbox" /> Turntable (3D)</label>
+          <label>Turns <input id="turntableTurns" type="number" step="1" value="1" title="Full orbits over the animation; negative turns the other way. With Loop and a whole number the video loops seamlessly" /></label>
+          <p class="hint">Full camera orbits over the whole animation (negative: the other direction). Needs at least two coefficient keyframes.</p>
+        </div>
         <label>Brightness
           <select id="brightness">
             <option value="locked">locked: density per area (zoom-aware)</option>

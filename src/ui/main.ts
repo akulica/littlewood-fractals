@@ -9,6 +9,7 @@ import {
   pinnable,
   stateAt,
   statesFor,
+  surfaceFramesFor,
   uncoveredKeyframes,
   type Brightness,
   type Easing,
@@ -39,13 +40,14 @@ import {
 import { encodePng, readPngTexts } from '../core/png';
 import { effectiveEnumeration, type Enumeration } from '../core/reciprocal';
 import { nextBudget, type Kernel } from '../core/schedule';
-import { CELL_PX, FOV_Y, MAX_PITCH, defaultCamera, dolly, orbit, pan, type SurfaceParams } from '../core/surface';
+import { CELL_PX, FOV_Y, MAX_PITCH, defaultCamera, dolly, orbit, pan, type Camera, type SurfaceParams } from '../core/surface';
 import { fitRect, fitView, panBy, pixelToWorld, viewRect, worldToPixel, zoomAt, type View, type ViewRect } from '../core/view';
 import { renderAnimation, type DraftQuality } from '../gpu/animation';
 import { getDevice } from '../gpu/device';
 import { Engine, MAX_COEFFS, MAX_DEGREE, TOL, framesKernel, renderImage, type Calibration, type DisplayParams } from '../gpu/engine';
 import { Surface } from '../gpu/surface';
 import type { AnimationWriter, OutputKind } from './animationOutput';
+import { buildKeyframe, keyMarks, keyParts } from './keyframes';
 
 const TARGET_MS = 12; // GPU time per frame while interacting; leaves headroom for 60 Hz
 const IDLE_TARGET_MS = 40; // GPU time per back-to-back chunk while refining (well under the ~2 s Windows TDR)
@@ -78,6 +80,12 @@ const addKeyButton = el<HTMLButtonElement>('addKey');
 const clearKeysButton = el<HTMLButtonElement>('clearKeys');
 const attachViewInput = el<HTMLInputElement>('attachView');
 const attachDisplayInput = el<HTMLInputElement>('attachDisplay');
+const attach3d = el<HTMLDivElement>('attach3d');
+const attachCameraInput = el<HTMLInputElement>('attachCamera');
+const attachSurfaceInput = el<HTMLInputElement>('attachSurface');
+const turntable3d = el<HTMLDivElement>('turntable3d');
+const turntableInput = el<HTMLInputElement>('turntable');
+const turntableTurnsInput = el<HTMLInputElement>('turntableTurns');
 const timeline = el<HTMLInputElement>('timeline');
 const playButton = el<HTMLButtonElement>('play');
 const loopInput = el<HTMLInputElement>('loop');
@@ -160,13 +168,32 @@ async function start(): Promise<void> {
   let animAbort: AbortController | null = null;
   let ready = false; // calibration done: Load may restart the engine from now on
   let camera = defaultCamera(); // 3D mode
+  // A turntable preview turns the live camera away from the one the user set, which is the turntable's base (frame 0).
+  // This remembers that base while a preview shows rotated states, so the next state turns from it, not from itself.
+  // null: the live camera is the user's. Only used when no keyframe carries a camera (otherwise the keys are the base).
+  let baseCamera: Camera | null = null;
   const is3d = () => modeSelect.value === '3d';
+  /** The camera the user set by hand: moving it ends any turntable preview's hold on the base. */
+  function setCamera(next: Camera): void {
+    camera = next;
+    baseCamera = null;
+    displayDirty = true;
+  }
+  /** Back to the user's camera after a turntable preview (turntable switched off, or leaving 3D). */
+  function releaseBaseCamera(): void {
+    if (!baseCamera) return;
+    camera = baseCamera;
+    baseCamera = null;
+    displayDirty = true;
+  }
   const surfaceParams = (): SurfaceParams => ({
     heightScale: Number(heightInput.value),
     cellPx: Number(cellSelect.value),
     shading: Number(shadingInput.value),
     camera,
   });
+  /** surfaceParams() with the user's camera: what an animation or settings file records as its base. */
+  const baseSurfaceParams = (): SurfaceParams => ({ ...surfaceParams(), camera: { ...(baseCamera ?? camera) } });
 
   const display = (): DisplayParams => ({
     colorMode: colorSelect.value === '0' ? 0 : 1,
@@ -299,9 +326,8 @@ async function start(): Promise<void> {
     if (is3d()) {
       const dx = e.clientX - panLast.x;
       const dy = e.clientY - panLast.y;
-      camera = cameraPan ? pan(camera, dx, dy, canvas.clientHeight) : orbit(camera, dx, dy);
+      setCamera(cameraPan ? pan(camera, dx, dy, canvas.clientHeight) : orbit(camera, dx, dy));
       panLast = { x: e.clientX, y: e.clientY };
-      displayDirty = true;
       return;
     }
     view = panBy(view, (e.clientX - panLast.x) * dpr(), (e.clientY - panLast.y) * dpr());
@@ -323,8 +349,7 @@ async function start(): Promise<void> {
       e.preventDefault();
       if (!view) return;
       if (is3d()) {
-        camera = dolly(camera, Math.exp(e.deltaY * 0.0015));
-        displayDirty = true;
+        setCamera(dolly(camera, Math.exp(e.deltaY * 0.0015)));
         return;
       }
       const p = eventToPixel(e);
@@ -339,8 +364,7 @@ async function start(): Promise<void> {
   const zoomCentre = (f: number) => {
     if (!view) return;
     if (is3d()) {
-      camera = dolly(camera, 1 / f);
-      displayDirty = true;
+      setCamera(dolly(camera, 1 / f));
       return;
     }
     view = zoomAt(view, canvas.width, canvas.height, canvas.width / 2, canvas.height / 2, f);
@@ -356,18 +380,18 @@ async function start(): Promise<void> {
   // ---- 3D mode ----
   function showMode(): void {
     surfaceControls.hidden = !is3d();
+    attach3d.hidden = turntable3d.hidden = !is3d();
+    if (!is3d()) releaseBaseCamera();
     displayDirty = true;
     placeHandles();
   }
   modeSelect.addEventListener('change', showMode);
   for (const input of [heightInput, cellSelect, shadingInput]) input.addEventListener('input', () => (displayDirty = true));
   el('resetCamera').addEventListener('click', () => {
-    camera = defaultCamera();
-    displayDirty = true;
+    setCamera(defaultCamera());
   });
   el('topCamera').addEventListener('click', () => {
-    camera = { yaw: 0, pitch: MAX_PITCH, distance: 1 / Math.tan(FOV_Y / 2), tx: 0, tz: 0 };
-    displayDirty = true;
+    setCamera({ yaw: 0, pitch: MAX_PITCH, distance: 1 / Math.tan(FOV_Y / 2), tx: 0, tz: 0 });
   });
 
   // ---- controls ----
@@ -585,12 +609,25 @@ async function start(): Promise<void> {
   exportWInput.max = exportHInput.max = String(device.limits.maxTextureDimension2D);
 
   // ---- animation: keyframes -> interpolated states (coefficients, view, exposure/gamma) -> one full render per frame -> MP4 / PNG frames ----
-  const pathOpts = (): PathOptions => ({ easing: easingSelect.value as Easing, loop: loopInput.checked });
+  const turntableTurns = () => Number(turntableTurnsInput.value);
+  // The turntable orbits the 3D camera only; 0 turns (or an empty field) is no turntable.
+  const turntableOn = () => is3d() && turntableInput.checked && Number.isFinite(turntableTurns()) && turntableTurns() !== 0;
+  const pathOpts = (): PathOptions => ({
+    easing: easingSelect.value as Easing,
+    loop: loopInput.checked,
+    ...(turntableOn() && { turntable: { turns: turntableTurns() } }),
+  });
   const frameCount = () => Math.min(100_000, Math.max(2, Math.round(Number(framesInput.value)) || 2));
   const fps = () => Math.min(120, Math.max(1, Math.round(Number(fpsInput.value)) || 30));
-  // Channels no keyframe carries stay as they are on screen.
-  const fallback = (): PathFallback => ({ view: screenRect(), exposure: Number(exposureInput.value), gamma: Number(gammaInput.value) });
+  // Channels no keyframe carries stay as they are on screen (the camera: the user's, whatever a turntable preview shows).
+  const fallback = (): PathFallback => ({
+    view: screenRect(),
+    exposure: Number(exposureInput.value),
+    gamma: Number(gammaInput.value),
+    camera: { ...(baseCamera ?? camera) },
+  });
   const hasViewKeys = () => keys.some((k) => k.view);
+  const hasCameraKeys = () => keys.some((k) => k.camera);
   const hasDisplayKeys = () => keys.some((k) => k.exposure !== undefined && k.gamma !== undefined);
   function setAnimStatus(text: string, isError = false): void {
     animStatus.textContent = text;
@@ -616,10 +653,23 @@ async function start(): Promise<void> {
     gammaInput.value = String(gamma);
     displayDirty = true;
   }
+  function setSurface(heightScale: number, shading: number): void {
+    heightInput.value = String(heightScale);
+    shadingInput.value = String(shading);
+    displayDirty = true;
+  }
   /** Live view at a point of the path: the same state a render puts into that frame (fitted to the canvas). */
   function showState(s: PathState): void {
     if (hasViewKeys()) view = fitRect(s.view, canvas.width, canvas.height);
     if (hasDisplayKeys()) setExposureGamma(s.exposure, s.gamma);
+    if (is3d()) {
+      if (s.camera) {
+        if (turntableOn() && !hasCameraKeys()) baseCamera ??= { ...camera }; // s.camera turns from the user's camera
+        camera = { ...s.camera };
+        displayDirty = true;
+      }
+      if (s.surface) setSurface(s.surface.heightScale, s.surface.shading);
+    }
     showCoeffs(s.coeffs);
   }
   function updateKeys(): void {
@@ -629,12 +679,11 @@ async function start(): Promise<void> {
         const li = document.createElement('li');
         const marks = document.createElement('span');
         marks.className = 'marks';
-        marks.textContent = `${key.view ? '📷' : ''}${key.exposure !== undefined ? '◐' : ''}`;
+        marks.textContent = keyMarks(key);
         const label = document.createElement('span');
         label.className = 'coeffs';
         label.textContent = key.coeffs.map(formatComplex).join(', ');
-        const parts = ['coefficients', ...(key.view ? ['view'] : []), ...(key.exposure !== undefined ? ['exposure/gamma'] : [])];
-        li.title = `Show this keyframe (${parts.join(' + ')})`;
+        li.title = `Show this keyframe (${keyParts(key).join(' + ')})`;
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.textContent = '×';
@@ -650,6 +699,10 @@ async function start(): Promise<void> {
           if (keys.length >= 2) timeline.value = String(keyframeTime(i, keys.length, pathOpts()));
           if (key.view) view = fitRect(key.view, canvas.width, canvas.height);
           if (key.exposure !== undefined && key.gamma !== undefined) setExposureGamma(key.exposure, key.gamma);
+          if (is3d()) {
+            if (key.camera) setCamera({ ...key.camera });
+            if (key.surface) setSurface(key.surface.heightScale, key.surface.shading);
+          }
           showCoeffs(key.coeffs);
         });
         const row = document.createElement('div'); // flex row inside the li: display: flex on the li would drop its number
@@ -667,11 +720,20 @@ async function start(): Promise<void> {
 
   addKeyButton.addEventListener('click', () => {
     if (!view) return;
-    keys.push({
-      coeffs: coeffs.slice(),
-      ...(attachViewInput.checked && { view: screenRect() }),
-      ...(attachDisplayInput.checked && { exposure: Number(exposureInput.value), gamma: Number(gammaInput.value) }),
-    });
+    keys.push(
+      buildKeyframe(
+        {
+          coeffs,
+          view: screenRect(),
+          exposure: Number(exposureInput.value),
+          gamma: Number(gammaInput.value),
+          camera: turntableOn() ? (baseCamera ?? camera) : camera, // not a camera a turntable preview turned
+          heightScale: Number(heightInput.value),
+          shading: Number(shadingInput.value),
+        },
+        { view: attachViewInput.checked, display: attachDisplayInput.checked, camera: is3d() && attachCameraInput.checked, surface: is3d() && attachSurfaceInput.checked },
+      ),
+    );
     updateKeys();
     setAnimStatus(keys.length < 2 ? 'move the coefficients (or the view), then add the next keyframe' : '');
   });
@@ -684,6 +746,11 @@ async function start(): Promise<void> {
     drawKeyPaths();
     updateFramesHint();
   });
+  for (const input of [turntableInput, turntableTurnsInput]) {
+    input.addEventListener('input', () => {
+      if (!turntableOn()) releaseBaseCamera(); // no turntable (any more): the camera a preview turned goes back
+    });
+  }
   framesInput.addEventListener('input', updateFramesHint);
   easingSelect.addEventListener('change', updateFramesHint);
   fitFramesButton.addEventListener('click', () => {
@@ -749,6 +816,7 @@ async function start(): Promise<void> {
       fps: fps(),
       loop: loopInput.checked,
       easing: easingSelect.value as Easing,
+      ...(turntableOn() && { turntable: { turns: turntableTurns() } }),
       brightness: brightnessSelect.value as Brightness,
       quality: Number(qualitySelect.value),
       batchFrames: forced === 'auto' ? cap : Math.min(forced, cap),
@@ -782,6 +850,11 @@ async function start(): Promise<void> {
     // Each frame fits its interpolated rectangle into W x H (contain), as Save PNG fits the screen.
     const viewFrames = hasViewKeys() ? states.map((s) => fitRect(s.view, width, height)) : undefined;
     const base: DisplayParams = { ...display(), countScale: density * density }; // same brightness as on screen
+    // 3D: each frame's camera / height / shading (keyframes, turntable, else the live ones) and the same mesh as on
+    // screen (cells cover the same world area), exactly as Save PNG does for a still.
+    const sp = is3d() ? baseSurfaceParams() : undefined;
+    const surfaceFrames = sp && surfaceFramesFor(states, sp);
+    const surfaceCellPx = sp && sp.cellPx * density;
     const animMeta = buildMetadata(
       metaInput('animation', {
         pinned: pinnable(coeffFrames),
@@ -789,6 +862,7 @@ async function start(): Promise<void> {
         enumeration: enumerationOf(coeffFrames, pinnable(coeffFrames)),
         output: { ...(viewFrames?.[0] ?? outView), width, height },
         display: base,
+        surface: sp && { ...sp, outputCellPx: sp.cellPx * density },
         animation: animationRecord(width, height, mp4Bitrate(width, height, rate)),
       }),
     );
@@ -800,7 +874,7 @@ async function start(): Promise<void> {
         width,
         height,
         fps: rate,
-        name: `littlewood-d${degree}-k${coeffs.length}-${width}x${height}-${n}f`,
+        name: `littlewood-d${degree}-k${coeffs.length}-${width}x${height}-${n}f${sp ? '-3d' : ''}`,
         metadata: { title: describe(animMeta), json: JSON.stringify(animMeta), date: new Date(animMeta.environment.timestamp) },
       });
     } catch (err) {
@@ -828,7 +902,9 @@ async function start(): Promise<void> {
           height,
           display: base,
           displayFrames: hasDisplayKeys() ? states.map((s) => ({ exposure: s.exposure, gamma: s.gamma })) : undefined,
-          rings: ringsInput.checked ? { scale: density * dpr() } : undefined, // CSS px, like the handles
+          surfaceFrames,
+          surfaceCellPx,
+          rings: ringsInput.checked && !sp ? { scale: density * dpr() } : undefined, // CSS px, like the handles; they mark plane positions, 2D only
           brightness: brightnessSelect.value as Brightness,
           quality: Number(qualitySelect.value) as DraftQuality,
           maxIter: MAX_ITER,
@@ -852,6 +928,14 @@ async function start(): Promise<void> {
                   countScale: frameInfo.display.countScale ?? 1,
                   fixedMax: frameInfo.display.fixedMax ?? 0,
                   batch: frameInfo.batch,
+                  ...(frameInfo.surface && {
+                    surface: {
+                      camera: { ...frameInfo.surface.camera },
+                      heightScale: frameInfo.surface.heightScale,
+                      shading: frameInfo.surface.shading,
+                      cellPx: surfaceCellPx ?? frameInfo.surface.cellPx,
+                    },
+                  }),
                 },
               }),
             ),
@@ -903,7 +987,7 @@ async function start(): Promise<void> {
         kernel: engine.kernel,
         enumeration: enumerationOf([coeffs], leadingFixable(coeffs)),
         display: display(),
-        surface: is3d() ? { ...surfaceParams(), camera: { ...camera } } : undefined,
+        surface: is3d() ? baseSurfaceParams() : undefined,
         output: sizeOk ? { ...exportView(view, canvas.width, canvas.height, width, height), width, height } : undefined,
         animation: keys.length > 0 ? animationRecord(width, height, mp4Bitrate(width, height, fps())) : undefined,
       }),
@@ -958,6 +1042,7 @@ async function start(): Promise<void> {
       cellSelect.value = String(nearest);
       camera = dolly(orbit(sf.camera, 0, 0), 1); // orbit/dolly clamp pitch and distance into the app's ranges
     }
+    baseCamera = null; // the loaded camera (or the one kept for a 2D file) is the user's
     showMode();
     if (st.size) {
       exportWInput.value = String(st.size.width);
@@ -970,6 +1055,8 @@ async function start(): Promise<void> {
       fpsInput.value = String(a.fps);
       loopInput.checked = a.loop;
       easingSelect.value = a.easing;
+      turntableInput.checked = a.turntable !== undefined && a.turntable.turns !== 0;
+      if (a.turntable && a.turntable.turns !== 0) turntableTurnsInput.value = String(a.turntable.turns);
       brightnessSelect.value = a.brightness;
       qualitySelect.value = String(a.quality);
       if ([...outputSelect.options].some((o) => o.value === a.output)) outputSelect.value = a.output;

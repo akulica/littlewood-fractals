@@ -50,3 +50,6 @@ body.dropping #view { outline: 3px dashed #9cf; outline-offset: -6px; }
 #surfaceControls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding-left: 8px; border-left: 2px solid #335; }
 #surfaceControls[hidden] { display: none; }
 #surfaceControls .hint { margin: 0; color: #aaa; font-size: 11px; }
+#attach3d, #turntable3d { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+#attach3d[hidden], #turntable3d[hidden] { display: none; }
+#turntable3d .hint { margin: 0; color: #aaa; font-size: 11px; overflow-wrap: anywhere; }
