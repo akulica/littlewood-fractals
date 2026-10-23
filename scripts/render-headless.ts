@@ -7,7 +7,9 @@
 //   npx vite build --ssr scripts/render-headless.ts --outDir scripts/dist
 // Run from the repo (so `webgpu` resolves from node_modules):
 //   node scripts/dist/render-headless.js <settings.json> --out <dir> [--width 3840 --height 2160] [--degree d]
+//     [--frames N] [--fps N]
 //     [--png] [--png-workers N] [--mp4] [--crf 15] [--preset slow] [--kernel auto|perPoly|coop] [--batch-frames N|auto] [--bench N]
+//   3D settings files (display.surface) render as height fields with the keyframe camera / turntable; names get "-3d".
 //   --bench N renders only the first N frames, writes nothing and prints the time per frame.
 //   --batch-frames N|auto frames per warm-start batch (default auto: the first batches are timed at 100/50/25 % of the
 //   memory limit and the fastest size renders the rest; N is capped by the memory limit). The log line prints the choice.
@@ -24,7 +26,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 import { BUILD_INFO } from '../src/buildInfo';
-import { BatchPlanner, batchFrames, pinnable, statesFor } from '../src/core/animation';
+import { BatchPlanner, batchFrames, pinnable, statesFor, surfaceFramesFor } from '../src/core/animation';
 import { effectiveEnumeration } from '../src/core/reciprocal';
 import { buildMetadata, describe, metadataTexts, parseMetadata, stateFromMetadata, type Metadata } from '../src/core/metadata';
 import { encodePng } from '../src/core/png';
@@ -44,6 +46,8 @@ interface Opts {
   width?: number;
   height?: number;
   degree?: number;
+  frames?: number;
+  fps?: number;
   png: boolean;
   pngWorkers: number;
   mp4: boolean;
@@ -68,6 +72,8 @@ function parseArgs(argv: string[]): Opts {
     else if (a === '--width') o.width = int();
     else if (a === '--height') o.height = int();
     else if (a === '--degree') o.degree = int();
+    else if (a === '--frames') o.frames = int();
+    else if (a === '--fps') o.fps = int();
     else if (a === '--png') o.png = true;
     else if (a === '--png-workers') o.pngWorkers = int(0);
     else if (a === '--mp4') o.mp4 = true;
@@ -101,6 +107,7 @@ async function main() {
   const degree = o.degree ?? st.degree;
   const width = o.width ?? st.size?.width ?? 1920;
   const height = o.height ?? st.size?.height ?? 1080;
+  const fps = o.fps ?? anim.fps;
 
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('no GPU adapter');
@@ -126,9 +133,14 @@ async function main() {
   const screenView = fitRect(st.view, meta.screen.width, meta.screen.height);
   const outView = fitRect(st.view, width, height);
   const density = outView.pxPerUnit / screenView.pxPerUnit;
-  const pathOpts = { easing: anim.easing, loop: anim.loop };
-  let states = statesFor(anim.keyframes, anim.frames, pathOpts, { view: st.view, exposure: st.display.exposure, gamma: st.display.gamma });
+  // 3D (settings with display.surface): the camera/turntable come along, the mesh is as the app's Save PNG draws it
+  // (cells cover the same world area: cellPx x export px per screen px), and rings are off.
+  const sf = st.surface;
+  const pathOpts = { easing: anim.easing, loop: anim.loop, turntable: sf ? anim.turntable : undefined };
+  let states = statesFor(anim.keyframes, o.frames ?? anim.frames, pathOpts, { view: st.view, exposure: st.display.exposure, gamma: st.display.gamma, camera: sf?.camera });
   if (o.bench) states = states.slice(0, o.bench);
+  const surfaceFrames = sf ? surfaceFramesFor(states, sf) : undefined;
+  const surfaceCellPx = sf ? sf.cellPx * density : undefined;
   const coeffFrames = states.map((s) => s.coeffs);
   const hasView = anim.keyframes.some((k) => k.view);
   const hasDisplay = anim.keyframes.some((k) => k.exposure !== undefined && k.gamma !== undefined);
@@ -149,11 +161,11 @@ async function main() {
     unverified: st.unverified,
     screen: meta.screen,
     output: { ...(viewFrames?.[0] ?? outView), width, height },
-    display: { colorMode: base.colorMode, exposure: base.exposure, gamma: base.gamma, countScale: base.countScale ?? 1, rings: st.display.rings },
-    animation: { ...meta.animation!, frames: n, batchFrames: o.batchFrames === 'auto' ? cap : Math.min(o.batchFrames, cap), batchAuto: autoBatch || undefined, output: o.png && o.mp4 ? 'mp4+png' : o.png ? 'png' : 'mp4', codec: o.mp4 ? 'avc' : null, bitrate: null },
+    display: { colorMode: base.colorMode, exposure: base.exposure, gamma: base.gamma, countScale: base.countScale ?? 1, rings: sf ? false : st.display.rings, ...(sf && { surface: { ...sf, camera: { ...sf.camera }, outputCellPx: surfaceCellPx } }) },
+    animation: { ...meta.animation!, frames: n, fps, batchFrames: o.batchFrames === 'auto' ? cap : Math.min(o.batchFrames, cap), batchAuto: autoBatch || undefined, output: o.png && o.mp4 ? 'mp4+png' : o.png ? 'png' : 'mp4', codec: o.mp4 ? 'avc' : null, bitrate: null },
   });
 
-  const name = `littlewood-d${degree}-k${meta.fractal.coeffs.length}-${width}x${height}-${n}f`;
+  const name = `littlewood-d${degree}-k${meta.fractal.coeffs.length}-${width}x${height}-${n}f${sf ? '-3d' : ''}`;
   let ffmpeg: ReturnType<typeof spawn> | null = null;
   let ffmpegExit: Promise<unknown> | null = null;
   let pngDir = '';
@@ -178,7 +190,7 @@ async function main() {
       writeFileSync(metaFile, `;FFMETADATA1\ntitle=${esc(describe(animMeta))}\ncomment=${esc(JSON.stringify(animMeta))}\n`);
       const args = [
         '-y', '-loglevel', 'error',
-        '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(anim.fps), '-i', '-',
+        '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', '-',
         '-i', metaFile, '-map', '0:v', '-map_metadata', '1',
         '-c:v', 'libx264', '-preset', o.preset, '-crf', String(o.crf), '-pix_fmt', 'yuv420p',
         '-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
@@ -202,7 +214,8 @@ async function main() {
     {
       coeffFrames, viewFrames, degree, view: outView, width, height, display: base,
       displayFrames: hasDisplay ? states.map((s) => ({ exposure: s.exposure, gamma: s.gamma })) : undefined,
-      rings: st.display.rings ? { scale: density } : undefined,
+      rings: !sf && st.display.rings ? { scale: density } : undefined,
+      surfaceFrames, surfaceCellPx,
       brightness: anim.brightness, quality: anim.quality as DraftQuality, maxIter: MAX_ITER, enumeration,
       skipOverflowGuard: st.unverified.skipOverflowGuard, kernel, batchFrames: o.batchFrames,
     },
@@ -212,7 +225,8 @@ async function main() {
         const texts = metadataTexts(buildMetadata({
           ...animMeta, kind: 'frame',
           frame: { index: i, coeffs: info.coeffs, view: { cx: info.view.cx, cy: info.view.cy, pxPerUnit: info.view.pxPerUnit },
-            exposure: info.display.exposure, gamma: info.display.gamma, countScale: info.display.countScale ?? 1, fixedMax: info.display.fixedMax ?? 0, batch: info.batch },
+            exposure: info.display.exposure, gamma: info.display.gamma, countScale: info.display.countScale ?? 1, fixedMax: info.display.fixedMax ?? 0, batch: info.batch,
+            ...(info.surface && { surface: { camera: { ...info.surface.camera }, heightScale: info.surface.heightScale, shading: info.surface.shading, cellPx: surfaceCellPx! } }) },
         }));
         if (pool) {
           // The pool takes the buffer over (transfers it); ffmpeg may still be reading it from its pipe queue.
