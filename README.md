@@ -9,7 +9,7 @@ Everything runs on your GPU through WebGPU. A degree-24 Littlewood plot has abou
 ## Features
 
 - **Live editing:** drag coefficients, type exact values (up to 16 coefficients), pick a degree from 1 to 32, pan and zoom.
-- **3D mode:** the picture as an orbitable height field; each point's height is its 2D colour value (log density after exposure/gamma).
+- **3D mode:** the picture as an orbitable height field; each point's height is its 2D colour value (log density after exposure/gamma); 3D animations with camera keyframes and a turntable.
 - **Big still images:** save PNGs up to 64 megapixels, e.g. 8192×8192.
 - **Animations:** set keyframes for the coefficients, zoom and brightness, then render an MP4 or a folder of PNG frames.
 - **Reproducible output:** every PNG and MP4 has its full settings embedded in it. Drop one back onto the page and you're back where you made it.
