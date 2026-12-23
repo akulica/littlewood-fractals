@@ -218,18 +218,19 @@ describe('renderAnimation', () => {
   });
 
   it('batchFrames: a forced size splits the frames into batches of that size, in order; the default is auto', async () => {
+    const coeffFrames = [...MOVING, ...MOVING]; // no two equal neighbours: those would share one solve (solveRuns)
     const batches: { first: number; frames: number }[] = [];
     const sink = (_: Uint8ClampedArray, i: number, info: { batch: { first: number; frames: number } }) => void (batches[i] = info.batch);
-    const forced = await renderAnimation(device, req({ batchFrames: 4 }), sink);
+    const forced = await renderAnimation(device, req({ coeffFrames, batchFrames: 4 }), sink);
     expect(forced.batch).toEqual({ frames: 4, auto: false, timings: [] });
     expect(batches.map((b) => b.first)).toEqual([0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8]);
     expect(batches.every((b) => b.frames === 4)).toBe(true);
-    const capped = await renderAnimation(device, req({ batchFrames: 100 }), sink); // capped by the memory rule (8)
+    const capped = await renderAnimation(device, req({ coeffFrames, batchFrames: 100 }), sink); // capped by the memory rule (8)
     expect(capped.batch.frames).toBe(8);
     expect(batches.map((b) => b.frames)).toEqual([8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4]);
-    const dflt = await renderAnimation(device, req(), sink); // 12 frames: too short to calibrate
+    const dflt = await renderAnimation(device, req({ coeffFrames }), sink); // 12 frames: too short to calibrate
     expect(dflt.batch).toEqual({ frames: 8, auto: false, timings: [] });
-    await expect(renderAnimation(device, req({ batchFrames: 0 }), sink)).rejects.toThrow(RangeError);
+    await expect(renderAnimation(device, req({ coeffFrames, batchFrames: 0 }), sink)).rejects.toThrow(RangeError);
     expect(errors).toEqual([]);
   });
 

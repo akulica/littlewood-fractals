@@ -7,6 +7,7 @@ import {
   framesToShowKeyframes,
   keyframeTime,
   pinnable,
+  solveRuns,
   stateAt,
   statesFor,
   surfaceFramesFor,
@@ -846,9 +847,16 @@ async function start(): Promise<void> {
     const bytes = width * height * 16;
     const cap = bytes > 0 ? batchFrames(bytes, device.limits) : 1; // bytes is NaN while the size field is invalid
     const forced = batchRequest();
-    const auto = forced === 'auto' && new BatchPlanner(cap, frameCount(), 'auto').auto;
+    const animKeys = effectiveKeys();
+    // Batches hold different frames only (renderAnimation solves repeats once), so that count decides whether auto times them.
+    let solves = frameCount();
+    if (bytes > 0 && animKeys.length >= 2) {
+      const states = statesFor(animKeys, frameCount(), pathOpts(), fallback());
+      solves = solveRuns(states.map((s) => s.coeffs), hasViewKeys() ? states.map((s) => fitRect(s.view, width, height)) : undefined).length;
+    }
+    const auto = forced === 'auto' && new BatchPlanner(cap, solves, 'auto').auto;
     return {
-      keyframes: effectiveKeys(), // a turntable without keyframes is stored as the two equal keys it runs on
+      keyframes: animKeys, // a turntable without keyframes is stored as the two equal keys it runs on
       frames: frameCount(),
       fps: fps(),
       loop: loopInput.checked,

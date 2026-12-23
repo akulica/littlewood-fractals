@@ -114,7 +114,7 @@
     },
     "frame": {
       "type": "object",
-      "description": "Written into PNG frames by the app. Generators: omit. Optional frame.batch = { first, frames }: the warm-start batch the frame was solved in. Optional frame.surface: what a 3D frame was drawn with. Ignored by Load.",
+      "description": "Written into PNG frames by the app. Generators: omit. Optional frame.batch = { first, frames }: the warm-start batch the frame was solved in (frames = different frames solved; repeats count once). Optional frame.surface: what a 3D frame was drawn with. Ignored by Load.",
       "properties": {
         "surface": {
           "type": "object",

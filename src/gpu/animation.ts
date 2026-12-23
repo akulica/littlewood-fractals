@@ -1,4 +1,4 @@
-import { BatchPlanner, batchFrames, frameBrightness, pinnable, type Brightness } from '../core/animation';
+import { BatchPlanner, batchFrames, frameBrightness, pinnable, solveRuns, type Brightness } from '../core/animation';
 import type { Complex } from '../core/complex';
 import { totalPolys } from '../core/enumeration';
 import { nextBudget, type Kernel } from '../core/schedule';
@@ -67,7 +67,8 @@ export interface FrameInfo {
   display: DisplayParams;
   /** 3D: the camera and surface parameters this frame was drawn with. */
   surface?: SurfaceParams;
-  /** The batch this frame was solved in: its first frame (where the warm-start chain restarted cold) and its size. */
+  /** The batch this frame was solved in: its first frame (where the warm-start chain restarted cold) and how many
+   * different frames it solved (repeated frames count once). */
   batch: { first: number; frames: number };
 }
 
@@ -87,7 +88,8 @@ const TARGET_MS = 100; // per chunk, as in exports: big chunks, far below the ~2
 /**
  * Renders every frame at full size off-screen. Frames go to the GPU in batches of up to 8 (core/animation
  * batchFrames; req.batchFrames picks the size, 'auto' by timing the first batches): the splatFrames / splatFramesCoop kernel solves each polynomial for all frames of a batch in turn,
- * warm-starting from the previous frame's roots (2.2-2.6x faster than cold frames at 1080p). Then each frame's
+ * warm-starting from the previous frame's roots (2.2-2.6x faster than cold frames at 1080p). Consecutive frames with
+ * the same coefficients and view (a turntable, a hold) are solved once and drawn from one histogram. Then each frame's
  * histogram slice is tone-mapped, read back and passed to `sink`. Throws signal.reason when aborted (checked between
  * chunks and frames). Returns the kernel that ran (metadata) and fixedMax: the locked reference (0 for perFrame), in 2D the
  * densest pixel's root count, in 3D (req.surfaceFrames) the densest mesh cell's mean root count per pixel.
@@ -116,8 +118,9 @@ export async function renderAnimation(
     rings: req.rings && { scale: req.rings.scale, centres: frames[f].map((c) => worldToPixel(views[f], width, height, c.re, c.im)) },
   });
   const frameBytes = width * height * 16;
-  const perBatch = Math.min(frames.length, batchFrames(frameBytes, device.limits)); // memory cap: the slices buffer holds this many
-  const planner = new BatchPlanner(perBatch, frames.length, req.batchFrames ?? 'auto');
+  const runs = solveRuns(frames, req.viewFrames); // batches are made of runs: one solve and one slice for all frames of a run
+  const perBatch = Math.min(runs.length, batchFrames(frameBytes, device.limits)); // memory cap: the slices buffer holds this many
+  const planner = new BatchPlanner(perBatch, runs.length, req.batchFrames ?? 'auto');
   const pinned = pinnable(frames);
   // Golden order makes every prefix an even sample of the whole set, so a draft is simply a shorter prefix.
   const share = (total: bigint) => (req.quality >= 1 ? total : (total * BigInt(Math.round(req.quality * 1000)) + 999n) / 1000n);
@@ -143,11 +146,12 @@ export async function renderAnimation(
     let haveRef = false;
     slices = device.createBuffer({ size: perBatch * frameBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     let budget = 1 << 12; // polynomials per chunk, each solved for a whole batch of frames; adapts to TARGET_MS
-    for (let first = 0; first < frames.length; ) {
-      const size = planner.next(frames.length - first);
-      const batch = frames.slice(first, first + size);
+    for (let r = 0; r < runs.length; ) {
+      const batch = runs.slice(r, r + planner.next(runs.length - r));
+      const first = batch[0].first;
+      const covered = batch.reduce((n, run) => n + run.count, 0); // frames drawn from this batch
       let solveMs = 0; // compute chunks only: no readback or sink
-      engine.setFrames({ frames: batch, views: views.slice(first, first + size), degree: req.degree, view: req.view, maxIter: req.maxIter, pinned }, slices);
+      engine.setFrames({ frames: batch.map((run) => frames[run.first]), views: batch.map((run) => views[run.first]), degree: req.degree, view: req.view, maxIter: req.maxIter, pinned }, slices);
       const work = share(engine.work.total); // solves (with reciprocal partners about half the polynomials)
       while (engine.work.done < work) {
         signal?.throwIfAborted();
@@ -161,12 +165,13 @@ export async function renderAnimation(
         solveMs += dt;
         budget = nextBudget(budget, dt, TARGET_MS);
         const done = engine.work.done === work ? perFrame : (perFrame * engine.work.done) / work;
-        progress.polysDone = first * Number(perFrame) + Number(done) * batch.length;
+        progress.polysDone = first * Number(perFrame) + Number(done) * covered;
         onProgress?.({ ...progress });
       }
       planner.record(batch.length, solveMs / batch.length);
       unconverged += (await engine.readStats()).unconverged;
       for (let i = 0; i < batch.length; i++) {
+        const run = batch[i];
         signal?.throwIfAborted();
         if (req.brightness !== 'perFrame' && !haveRef) {
           // Frame 0 sets the scale: one extra tone-map pass just to find its densest pixel (3D: densest mesh cell).
@@ -178,16 +183,18 @@ export async function renderAnimation(
           fixedMax = surface ? Math.max(1e-6, await surface.readMax()) : Math.max(1, await engine.readMaxCount());
           haveRef = true;
         }
-        const f = first + i;
-        const display = displayOf(f, fixedMax);
-        const enc = device.createCommandEncoder();
-        engine.loadHistogram(enc, slices, i * frameBytes);
-        encodeFrame(enc, f, display);
-        await sink(await out.read(enc), f, { coeffs: frames[f], view: views[f], display, surface: surfaces?.[f], batch: { first, frames: batch.length } });
-        progress.frame = first + i + 1;
-        onProgress?.({ ...progress });
+        for (let f = run.first; f < run.first + run.count; f++) {
+          signal?.throwIfAborted();
+          const display = displayOf(f, fixedMax);
+          const enc = device.createCommandEncoder();
+          if (f === run.first) engine.loadHistogram(enc, slices, i * frameBytes); // stays loaded for the rest of the run
+          encodeFrame(enc, f, display);
+          await sink(await out.read(enc), f, { coeffs: frames[f], view: views[f], display, surface: surfaces?.[f], batch: { first, frames: batch.length } });
+          progress.frame = f + 1;
+          onProgress?.({ ...progress });
+        }
       }
-      first += size;
+      r += batch.length;
     }
     return { fixedMax, unconverged, kernel: framesKernel(engine.kernel), batch: { frames: planner.chosen, auto: planner.auto, timings: planner.timings } };
   } finally {

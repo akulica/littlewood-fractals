@@ -15,6 +15,7 @@ import {
   uncoveredKeyframes,
   videoSizeError,
   type CoeffSet,
+  solveRuns,
 } from '../src/core/animation';
 
 const c = (re: number, im = 0) => ({ re, im });
@@ -245,5 +246,31 @@ describe('videoSizeError', () => {
     expect(videoSizeError(1920, 1080)).toBeNull();
     expect(videoSizeError(1921, 1080)).toMatch(/even/);
     expect(videoSizeError(640, 361)).toMatch(/even/);
+  });
+});
+
+describe('solveRuns', () => {
+  const A = [{ re: 1, im: 0 }, { re: -1, im: 0 }];
+  const B = [{ re: 1, im: 0 }, { re: -0.5, im: 0.25 }];
+
+  it('groups consecutive equal frames only', () => {
+    expect(solveRuns([A, A, B, B, B, A])).toEqual([{ first: 0, count: 2 }, { first: 2, count: 3 }, { first: 5, count: 1 }]);
+    expect(solveRuns([])).toEqual([]);
+  });
+
+  it('compares as f32, against the first frame of the run: noise joins, slow motion does not drift through', () => {
+    const at = (re: number) => [{ re: 1, im: 0 }, { re, im: 0 }];
+    expect(solveRuns([at(0.1), at(0.1 + 2 ** -56)])).toHaveLength(1);
+    const step = 2 ** -24; // half an f32 ulp at 1.x: some neighbours round to the same f32, the ends do not
+    const drift = solveRuns(Array.from({ length: 9 }, (_, i) => at(1 + i * step)));
+    expect(drift.length).toBeGreaterThan(3);
+  });
+
+  it('a moving view splits a run; a turntable (two equal keys) is one run', () => {
+    const v = { cx: 0, cy: 0, pxPerUnit: 100 };
+    expect(solveRuns([A, A, A], [v, v, { ...v, pxPerUnit: 101 }])).toEqual([{ first: 0, count: 2 }, { first: 2, count: 1 }]);
+    const keys = [[{ re: 0.1, im: 0.7 }, { re: -0.3, im: 0.2 }], [{ re: 0.1, im: 0.7 }, { re: -0.3, im: 0.2 }]];
+    const frames = Array.from({ length: 150 }, (_, f) => interpolateAt(keys, f / 149, { easing: 'smooth', loop: true }));
+    expect(solveRuns(frames)).toEqual([{ first: 0, count: 150 }]);
   });
 });

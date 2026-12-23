@@ -1,7 +1,7 @@
 import type { Complex } from './complex';
 import { leadingFixable } from './enumeration';
 import type { Camera, SurfaceParams } from './surface';
-import type { ViewRect } from './view';
+import type { View, ViewRect } from './view';
 
 /** One coefficient set; every keyframe of an animation has the same length k. */
 export type CoeffSet = Complex[];
@@ -301,6 +301,33 @@ export function frameBrightness(mode: Brightness, baseScale: number, zoom: numbe
  */
 export function pinnable(frames: Complex[][]): boolean {
   return frames.length > 0 && frames.every(leadingFixable);
+}
+
+/** Consecutive frames with one histogram: frames first .. first + count - 1. */
+export interface SolveRun {
+  first: number;
+  count: number;
+}
+
+/**
+ * Groups consecutive frames whose roots land in the same pixels (a turntable, a hold between two equal keyframes), so
+ * each group is solved once and only drawn per frame. Compared as the f32 values the GPU gets: interpolating between
+ * two equal keys, a(1-f) + bf, can be off by 1 ulp in f64. Each frame is compared with its run's first frame, not its
+ * neighbour, so slow motion cannot drift through a run. views: per-frame views; omit when every frame has the same one.
+ */
+export function solveRuns(frames: Complex[][], views?: View[]): SolveRun[] {
+  const same = (a: number, b: number) => Math.fround(a) === Math.fround(b);
+  const equal = (f: number, g: number) =>
+    frames[f].length === frames[g].length &&
+    frames[f].every((c, i) => same(c.re, frames[g][i].re) && same(c.im, frames[g][i].im)) &&
+    (!views || (same(views[f].cx, views[g].cx) && same(views[f].cy, views[g].cy) && same(views[f].pxPerUnit, views[g].pxPerUnit)));
+  const runs: SolveRun[] = [];
+  for (let f = 0; f < frames.length; f++) {
+    const run = runs.at(-1);
+    if (run && equal(run.first, f)) run.count++;
+    else runs.push({ first: f, count: 1 });
+  }
+  return runs;
 }
 
 /** Frames per splatFrames / splatFramesCoop batch for frames of `frameBytes` histogram each (W * H * 16): 8 at 1080p, 4 at 3840x2160. */

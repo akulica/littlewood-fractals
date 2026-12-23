@@ -155,6 +155,34 @@ describe('renderAnimation in 3D (surfaceFrames)', () => {
     expect(errors).toEqual([]);
   });
 
+  it('a turntable is solved once: every frame equals the 3D still with its camera, pixel for pixel', async () => {
+    const coeffFrames = Array.from({ length: 12 }, () => MOVING[2]);
+    const surfaces = coeffFrames.map((_, f) => surfaceAt(0.5 * f));
+    const { frames, infos, result } = await collect(req({ coeffFrames, surfaceFrames: surfaces }));
+    expect(frames).toHaveLength(12);
+    for (let f = 0; f < 12; f++) expect(same(frames[f], await still(MOVING[2], surfaces[f]))).toBe(true);
+    expect(infos.every((i) => i.batch.first === 0 && i.batch.frames === 1)).toBe(true);
+    expect(result.unconverged).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  it('a hold in the middle is solved once and leaves the moving frames unchanged; progress ends at the total', async () => {
+    const coeffFrames = [MOVING[0], MOVING[1], MOVING[1], MOVING[1], MOVING[2], MOVING[3]];
+    const moving = await collect(req({ coeffFrames: MOVING.slice(0, 4) })); // the same path without the hold
+    const progress: { frame: number; polysDone: number; polysTotal: number }[] = [];
+    const held: Uint8ClampedArray[] = [];
+    const batches: FrameInfo['batch'][] = [];
+    await renderAnimation(device, req({ coeffFrames }), (rgba, _i, info) => void (held.push(rgba), batches.push(info.batch)), (p) => progress.push(p));
+    [0, 1, 1, 1, 2, 3].forEach((m, f) => expect(same(held[f], moving.frames[m])).toBe(true));
+    expect(batches).toEqual(coeffFrames.map(() => ({ first: 0, frames: 4 })));
+    const last = progress.at(-1)!;
+    expect([last.frame, last.polysDone]).toEqual([6, last.polysTotal]);
+    // Batches smaller than the path: `first` is a frame number, not a count of solves.
+    const small = await collect(req({ coeffFrames, batchFrames: 2 }));
+    expect(small.infos.map((i) => i.batch.first)).toEqual([0, 0, 0, 0, 4, 4]);
+    expect(errors).toEqual([]);
+  });
+
   it('needs one surface per frame; 2D requests report no surface', async () => {
     await expect(renderAnimation(device, req({ surfaceFrames: [surfaceAt(0)] }), () => undefined)).rejects.toThrow(RangeError);
     const flat = await collect(req({ coeffFrames: MOVING.slice(0, 2) }));

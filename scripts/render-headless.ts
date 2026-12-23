@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 import { BUILD_INFO } from '../src/buildInfo';
-import { BatchPlanner, batchFrames, pinnable, statesFor, surfaceFramesFor } from '../src/core/animation';
+import { BatchPlanner, batchFrames, pinnable, solveRuns, statesFor, surfaceFramesFor } from '../src/core/animation';
 import { effectiveEnumeration } from '../src/core/reciprocal';
 import { buildMetadata, describe, metadataTexts, parseMetadata, stateFromMetadata, type Metadata } from '../src/core/metadata';
 import { encodePng } from '../src/core/png';
@@ -150,7 +150,7 @@ async function main() {
   const pinned = pinnable(coeffFrames);
   const n = coeffFrames.length;
   const cap = batchFrames(width * height * 16, device.limits);
-  const autoBatch = o.batchFrames === 'auto' && new BatchPlanner(cap, n, 'auto').auto;
+  const autoBatch = o.batchFrames === 'auto' && new BatchPlanner(cap, solveRuns(coeffFrames, viewFrames).length, 'auto').auto;
 
   const animMeta: Metadata = buildMetadata({
     kind: 'animation',

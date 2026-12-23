@@ -140,7 +140,8 @@ export interface FrameRecord {
   gamma: number;
   countScale: number;
   fixedMax: number;
-  /** The batch this frame was solved in: its first frame (the warm-start chain restarted cold there) and its size.
+  /** The batch this frame was solved in: its first frame (the warm-start chain restarted cold there) and how many
+   * different frames it solved (consecutive frames with the same coefficients and view are solved once).
    * Absent: every batch had animation.batchFrames frames. */
   batch?: { first: number; frames: number };
   /** 3D animations: the camera, height scale, shading and cell size (output pixels) this frame was drawn with.

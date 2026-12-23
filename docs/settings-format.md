@@ -86,7 +86,7 @@ The picture as a height field. The visible view rectangle lies on a plane, x in 
 | `quality` | yes | `1`, `0.5`, `0.25` or `0.1`: the fraction of polynomials solved per frame. `1` is final quality. |
 | `output` | yes | `"mp4"`, `"mp4+png"` or `"png"`. PNG output needs a browser that can write folders (Chrome/Edge). Otherwise, or for any other string, the current choice stays. |
 | `batchFrames` | *ignored* | Integer 1–1024. Suggested: `8`. The app recomputes it. In files the app writes it is the largest warm-start batch (frames solved together, limited by GPU memory); with `batchAuto` the first batches are smaller or equal, see below. |
-| `batchAuto` | *ignored* | Optional boolean. Omit it. `true`: the app timed the first batches at 100 %, 50 % and 25 % of `batchFrames` and rendered the rest with the fastest size. Each PNG frame's `frame.batch` (`{ first, frames }`) records the batch it was solved in. Absent: every batch had `batchFrames` frames. |
+| `batchAuto` | *ignored* | Optional boolean. Omit it. `true`: the app timed the first batches at 100 %, 50 % and 25 % of `batchFrames` and rendered the rest with the fastest size. Each PNG frame's `frame.batch` (`{ first, frames }`) records the batch it was solved in: its first frame and how many different frames it solved (consecutive frames with the same coefficients and view are solved once). Absent: every batch had `batchFrames` frames. |
 | `codec` | *ignored* | Must be present: `"avc"` or `null`. |
 | `bitrate` | *ignored* | Must be present: a number > 0, or `null`. |
 
