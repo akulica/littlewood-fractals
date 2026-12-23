@@ -19,6 +19,7 @@ import {
 import { chooseKernel, coopGrid, dispatchGrid, nextBudget, type Kernel } from '../core/schedule';
 import type { SurfaceParams } from '../core/surface';
 import type { View } from '../core/view';
+import { cachedCompute, cachedModule, cachedPipeline } from './pipelineCache';
 import { Surface } from './surface';
 
 export { MAX_COEFFS, MAX_DEGREE };
@@ -32,41 +33,6 @@ const REDUCE_GROUPS = 256;
 const CAL_DEGREE = 20; // calibration workload: 2^18 Littlewood polynomials of degree 20 (~15-70 ms per run)
 const CAL_POLYS = 1 << 18;
 const CAL_LW: Complex[] = [{ re: 1, im: 0 }, { re: -1, im: 0 }];
-
-/**
- * Pipeline cache per GPUDevice. Compiling the pipelines costs ~120 ms per Engine on the PC (RX 9060 XT) and Dawn
- * does not dedupe them, so every export used to pay it again. Modules are keyed by label + WGSL source, compute
- * pipelines by module object + entry point, render pipelines by an explicit key: identical inputs give the same
- * compiled pipeline, so output is bit-identical. Held in WeakMaps: a lost/destroyed device drops its entries.
- */
-const moduleCache = new WeakMap<GPUDevice, Map<string, GPUShaderModule>>();
-const computeCache = new WeakMap<GPUShaderModule, Map<string, GPUComputePipeline>>();
-const renderCache = new WeakMap<GPUDevice, Map<string, GPURenderPipeline>>();
-
-function cachedModule(device: GPUDevice, label: string, code: string): GPUShaderModule {
-  let m = moduleCache.get(device);
-  if (!m) moduleCache.set(device, (m = new Map()));
-  const key = `${label}:${code}`;
-  let mod = m.get(key);
-  if (!mod) m.set(key, (mod = device.createShaderModule({ label, code })));
-  return mod;
-}
-
-function cachedCompute(device: GPUDevice, module: GPUShaderModule, entryPoint: string): GPUComputePipeline {
-  let m = computeCache.get(module);
-  if (!m) computeCache.set(module, (m = new Map()));
-  let pipe = m.get(entryPoint);
-  if (!pipe) m.set(entryPoint, (pipe = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint } })));
-  return pipe;
-}
-
-function cachedPipeline(device: GPUDevice, key: string, make: () => GPURenderPipeline): GPURenderPipeline {
-  let m = renderCache.get(device);
-  if (!m) renderCache.set(device, (m = new Map()));
-  let pipe = m.get(key);
-  if (!pipe) m.set(key, (pipe = make()));
-  return pipe;
-}
 
 /** golden: sample m is polynomial m*G mod N (G ~ 0.618 N), so every prefix looks like the full picture.
  * lexicographic: m itself (tests/debugging). Both cover every polynomial exactly once. */

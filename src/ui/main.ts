@@ -145,7 +145,7 @@ async function start(): Promise<void> {
   if (!ctx) throw new Error('Could not create a WebGPU canvas context.');
   ctx.configure({ device, format, alphaMode: 'opaque' });
   const engine = new Engine(device, format);
-  const surface = new Surface(device, format); // 3D mode renderer, reads engine.histogram
+  let surface: Surface | null = null; // 3D mode renderer, reads engine.histogram; created (and compiled) on the first 3D frame
   // Recorded in every export: f32 rounding differs slightly between GPU families (and kernels).
   const info: GPUAdapterInfo | undefined = device.adapterInfo; // undefined in browsers older than GPUDevice.adapterInfo
   const gpu: GpuInfo = { vendor: info?.vendor ?? '', architecture: info?.architecture ?? '', device: info?.device ?? '', description: info?.description ?? '' };
@@ -505,6 +505,7 @@ async function start(): Promise<void> {
     const covered = Number(engine.progress.done - before);
     const target = ctx!.getCurrentTexture();
     if (is3d() && engine.histogram) {
+      surface ??= new Surface(device, format);
       surface.encode(enc, {
         hist: engine.histogram, histW: engine.width, histH: engine.height,
         target: target.createView(), targetW: target.width, targetH: target.height,

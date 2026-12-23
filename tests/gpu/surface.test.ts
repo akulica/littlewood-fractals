@@ -138,4 +138,22 @@ describe('Surface (3D mode)', () => {
     expect(lit).toBeGreaterThan(1000);
     expect(errors).toEqual([]);
   });
+
+  it('compiles its pipelines once per device and format', () => {
+    let compiled = 0;
+    const counting = new Proxy(device, {
+      get(target, prop) {
+        if (prop === 'createShaderModule' || prop === 'createComputePipeline' || prop === 'createRenderPipeline') compiled++;
+        const v = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    new Surface(counting, 'rgba8unorm').destroy();
+    expect(compiled).toBe(3); // module, bin, draw
+    new Surface(counting, 'rgba8unorm').destroy();
+    expect(compiled).toBe(3);
+    new Surface(counting, 'bgra8unorm').destroy(); // another target format needs its own render pipeline only
+    expect(compiled).toBe(4);
+    expect(errors).toEqual([]);
+  });
 });

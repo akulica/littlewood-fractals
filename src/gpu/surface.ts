@@ -1,6 +1,7 @@
 import surfaceSrc from './surface.wgsl?raw';
 import { surfaceGrid, viewProjection, type SurfaceParams } from '../core/surface';
 import type { DisplayParams } from './engine';
+import { cachedCompute, cachedModule, cachedPipeline } from './pipelineCache';
 
 const UNIFORM_BYTES = 128; // = struct Surf in surface.wgsl
 const DEPTH_FORMAT: GPUTextureFormat = 'depth24plus';
@@ -35,7 +36,6 @@ export interface SurfaceDraw {
  */
 export class Surface {
   private readonly device: GPUDevice;
-  private readonly module: GPUShaderModule;
   private readonly binPipe: GPUComputePipeline;
   private readonly drawPipe: GPURenderPipeline;
   private readonly uniform: GPUBuffer;
@@ -49,15 +49,17 @@ export class Surface {
 
   constructor(device: GPUDevice, format: GPUTextureFormat) {
     this.device = device;
-    this.module = device.createShaderModule({ label: 'surface', code: surfaceSrc });
-    this.binPipe = device.createComputePipeline({ layout: 'auto', compute: { module: this.module, entryPoint: 'bin' } });
-    this.drawPipe = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: this.module, entryPoint: 'vs' },
-      fragment: { module: this.module, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list' }, // no culling: the camera may look at either side of a slope
-      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
-    });
+    const module = cachedModule(device, 'surface', surfaceSrc);
+    this.binPipe = cachedCompute(device, module, 'bin');
+    this.drawPipe = cachedPipeline(device, `render:surface:${format}`, () =>
+      device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' }, // no culling: the camera may look at either side of a slope
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+      }),
+    );
     this.uniform = device.createBuffer({ size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.maxBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   }
